@@ -8,6 +8,10 @@ INSTALL_ML="${INSTALL_ML:-0}"         # 1 = also install torch (builder)
 INSTALL_ONNX="${INSTALL_ONNX:-1}"     # 1 = onnxruntime for cnn.onnx infer
 
 echo "==> install prefix: $PREFIX  load_profile=$LOAD_PROFILE INSTALL_ML=$INSTALL_ML INSTALL_ONNX=$INSTALL_ONNX"
+getent group sysspectogram >/dev/null || sudo groupadd --system sysspectogram
+sudo install -Dm644 "$ROOT/packaging/helper/sysspectogram-ban-state.conf" \
+  /usr/lib/tmpfiles.d/sysspectogram-ban-state.conf
+sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/sysspectogram-ban-state.conf
 sudo mkdir -p "$PREFIX"/{artifacts,state,reports,agent}
 sudo rsync -a --exclude .venv --exclude agent/target --exclude .git "$ROOT"/ "$PREFIX"/
 

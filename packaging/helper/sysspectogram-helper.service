@@ -14,7 +14,7 @@ NoNewPrivileges=no
 ProtectHome=read-only
 ProtectSystem=strict
 # nft ban sets need netlink; do not set RestrictAddressFamilies without AF_NETLINK.
-ReadWritePaths=/etc/sysspectogram /opt/sysspectogram /usr/local/sbin /var/lib/sysspectogram /run/sysspectogram
+ReadWritePaths=/etc/sysspectogram /opt/sysspectogram /usr/local/sbin /var/lib/sysspectogram /run/sysspectogram /run/lock/sysspectogram-ban-state.lock
 PrivateTmp=yes
 Restart=on-failure
 RestartSec=2

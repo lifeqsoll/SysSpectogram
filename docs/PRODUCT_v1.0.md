@@ -1,6 +1,6 @@
 # SysSpectogram 1.0 — Product Description
 
-> **Historical snapshot of v1.0.0.** Current product: **[v1.5.0](RELEASE_v1.5.0.md)** · [CHANGELOG](../CHANGELOG.md) · [README](../README.md). Defaults and ML status in this file may be outdated (e.g. `notorch`); see [ML.md](ML.md) / [CONFIG.md](CONFIG.md).
+> **Historical snapshot of v1.0.0.** Current product: **[v1.6.0](RELEASE_v1.6.0.md)** · [CHANGELOG](../CHANGELOG.md) · [README](../README.md). Defaults and ML status in this file may be outdated (e.g. `notorch`); see [ML.md](ML.md) / [CONFIG.md](CONFIG.md).
 
 SysSpectogram is a host defense utility for Linux servers and workstations. It watches a single machine, explains what it sees in plain language, groups related signals into incidents, and lets the operator decide what to do about them. It is local-first: it runs on your host, keeps its data on your host, and never needs a cloud service to work.
 

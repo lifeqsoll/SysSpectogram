@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import time
+import threading
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
 from io import BytesIO
 from typing import Any
 
@@ -17,6 +19,7 @@ class ProcessCpuTracker:
     top_k: int = 8
     history: deque = field(default_factory=lambda: deque(maxlen=60))
     _warmed: bool = False
+    _history_lock: Any = field(default_factory=threading.RLock, repr=False)
 
     def __post_init__(self) -> None:
         self.history = deque(maxlen=self.maxlen)
@@ -50,12 +53,15 @@ class ProcessCpuTracker:
                 continue
         rows.sort(key=lambda r: r["cpu"], reverse=True)
         snap = rows[: max(self.top_k * 3, 20)]
-        self.history.append({"ts": time.time(), "rows": snap})
+        with self._history_lock:
+            self.history.append({"ts": time.time(), "rows": snap})
         return snap[: self.top_k]
 
     def _snaps(self) -> list[tuple[float, list[dict[str, Any]]]]:
         out: list[tuple[float, list[dict[str, Any]]]] = []
-        for item in self.history:
+        with self._history_lock:
+            history = list(self.history)
+        for item in history:
             if isinstance(item, dict) and "rows" in item:
                 out.append((float(item.get("ts") or 0.0), list(item["rows"])))
             elif isinstance(item, list):
@@ -73,12 +79,26 @@ class ProcessCpuTracker:
         top_k: int | None = None,
         drop_zero: bool = True,
     ) -> tuple[np.ndarray, list[str]]:
+        matrix, labels, _timestamps = self.matrix_snapshot_for_window(
+            t0, t1, top_k=top_k, drop_zero=drop_zero
+        )
+        return matrix, labels
+
+    def matrix_snapshot_for_window(
+        self,
+        t0: float | None,
+        t1: float | None,
+        *,
+        top_k: int | None = None,
+        drop_zero: bool = True,
+    ) -> tuple[np.ndarray, list[str], list[float]]:
+        """Return process matrix and its timestamps from one history snapshot."""
         k = top_k or self.top_k
         snaps = self._snaps()
         if t0 is not None and t1 is not None:
             snaps = [(ts, rows) for ts, rows in snaps if t0 <= ts <= t1]
         if not snaps:
-            return np.zeros((0, 0), dtype=np.float32), []
+            return np.zeros((0, 0), dtype=np.float32), [], []
         peak: dict[tuple[int, str], float] = {}
         for _ts, rows in snaps:
             for r in rows:
@@ -88,7 +108,7 @@ class ProcessCpuTracker:
             peak = {k: v for k, v in peak.items() if v > 0}
         keys = sorted(peak.keys(), key=lambda x: peak[x], reverse=True)[:k]
         if not keys:
-            return np.zeros((0, 0), dtype=np.float32), []
+            return np.zeros((0, 0), dtype=np.float32), [], [ts for ts, _rows in snaps]
         labels = [f"{name}({pid})"[:22] for pid, name in keys]
         idx = {keys[i]: i for i in range(len(keys))}
         mat = np.zeros((len(keys), len(snaps)), dtype=np.float32)
@@ -97,7 +117,44 @@ class ProcessCpuTracker:
                 key = (int(r["pid"]), str(r["name"]))
                 if key in idx:
                     mat[idx[key], t] = float(r["cpu"])
-        return mat, labels
+        return mat, labels, [ts for ts, _rows in snaps]
+
+    def timestamps_for_window(
+        self, t0: float | None = None, t1: float | None = None
+    ) -> list[float]:
+        snaps = self._snaps()
+        if t0 is not None and t1 is not None:
+            snaps = [(ts, rows) for ts, rows in snaps if t0 <= ts <= t1]
+        return [ts for ts, _rows in snaps]
+
+
+def time_axis_ticks(
+    timestamps: list[float] | None, *, max_ticks: int = 6
+) -> tuple[list[int], list[str]]:
+    """Choose evenly spaced sample indices labelled with local wall-clock time."""
+    if not timestamps:
+        return [], []
+    valid: list[tuple[int, float]] = []
+    for index, raw in enumerate(timestamps):
+        try:
+            stamp = float(raw)
+            if np.isfinite(stamp) and stamp > 0:
+                valid.append((index, stamp))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    if not valid:
+        return [], []
+    count = min(max(2, int(max_ticks)), len(valid))
+    choices = np.linspace(0, len(valid) - 1, num=count).round().astype(int)
+    selected = [valid[int(i)] for i in choices]
+    # Rounding can duplicate an index for very short sequences.
+    deduped: list[tuple[int, float]] = []
+    for item in selected:
+        if not deduped or item[0] != deduped[-1][0]:
+            deduped.append(item)
+    return [i for i, _ in deduped], [
+        datetime.fromtimestamp(ts).strftime("%H:%M:%S") for _, ts in deduped
+    ]
 
 
 def _png_from_fig(fig) -> bytes:
@@ -117,6 +174,8 @@ def render_alert_panel(
     proc_labels: list[str],
     title: str = "SysSpectogram",
     score: float | None = None,
+    metric_timestamps: list[float] | None = None,
+    process_timestamps: list[float] | None = None,
 ) -> bytes | None:
     """Two-panel PNG: metrics spectrogram + top-PID CPU heat over time."""
     try:
@@ -187,7 +246,12 @@ def render_alert_panel(
     )
     axes[0].set_yticks(range(len(names)))
     axes[0].set_yticklabels(names, fontsize=8, color="#e6edf3")
-    axes[0].set_xlabel("time → (seconds in window)", color="#9aa7b2", fontsize=9)
+    metric_ticks, metric_labels = time_axis_ticks(metric_timestamps)
+    if metric_ticks:
+        axes[0].set_xticks(metric_ticks, metric_labels)
+        axes[0].set_xlabel("time → (HH:MM:SS)", color="#9aa7b2", fontsize=9)
+    else:
+        axes[0].set_xlabel("time → (seconds in window)", color="#9aa7b2", fontsize=9)
     ttl = title
     if score is not None:
         ttl = f"{title}  ·  score={score:.3f}"
@@ -211,7 +275,12 @@ def render_alert_panel(
     )
     axes[1].set_yticks(range(len(proc_labels)))
     axes[1].set_yticklabels(proc_labels, fontsize=8, color="#e6edf3")
-    axes[1].set_xlabel("time → (process samples)", color="#9aa7b2", fontsize=9)
+    process_ticks, process_labels = time_axis_ticks(process_timestamps)
+    if process_ticks:
+        axes[1].set_xticks(process_ticks, process_labels)
+        axes[1].set_xlabel("time → (HH:MM:SS)", color="#9aa7b2", fontsize=9)
+    else:
+        axes[1].set_xlabel("time → (process samples)", color="#9aa7b2", fontsize=9)
     axes[1].set_title("Top processes · CPU% over time", color="#f0f3f6", fontsize=11, pad=8, loc="left")
     cbar1 = fig.colorbar(im1, ax=axes[1], fraction=0.02, pad=0.02)
     cbar1.ax.tick_params(colors="#c8d0d8", labelsize=7)

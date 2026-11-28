@@ -10,6 +10,8 @@ mod ebpf;
 mod emit;
 mod fim;
 mod metrics;
+pub mod ml_preprocess;
+mod network;
 mod onnx;
 mod phoenix;
 mod procwatch;
@@ -37,6 +39,7 @@ use crate::ebpf::probe_toolchain;
 use crate::emit::Emitter;
 use crate::fim::FimWatcher;
 use crate::metrics::MetricsSampler;
+use crate::network::NetworkSensor;
 use crate::phoenix::{run_watchdog_loop, write_pidfile};
 use crate::procwatch::ProcWatcher;
 use crate::protect::{check_install, check_unit_file, emit_clean_shutdown, resolve_exe};
@@ -75,9 +78,22 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     pids_sec: u64,
 
-    /// Emit CPU/mem/net samples for the live web / light bus (ms). 0 = off.
+    /// Emit CPU/mem/net samples for the live web / light bus (ms).
+    /// 0 = off; otherwise clamped to 200..=300000.
     #[arg(long, default_value_t = 1000)]
     metrics_ms: u64,
+
+    /// Keep a bounded in-memory metrics history (1..=300 samples; default 60).
+    #[arg(long, default_value_t = 60)]
+    metrics_history: usize,
+
+    /// Enable best-effort process-attributed TCP snapshots from procfs (default off).
+    #[arg(long, default_value_t = false)]
+    network_sensor: bool,
+
+    /// Minimum interval between procfs network snapshots (10..=300 seconds).
+    #[arg(long, default_value_t = 15)]
+    network_interval_sec: u64,
 
     /// Enable periodic sha256 FIM on critical paths.
     #[arg(long, default_value_t = false)]
@@ -413,8 +429,6 @@ fn main() {
     } else {
         None
     };
-    let mut metrics = MetricsSampler::new(host.clone());
-
     let mut cross = if args.crossview {
         Some(CrossViewMonitor::new(args.crossview_confirm))
     } else {
@@ -435,10 +449,12 @@ fn main() {
     };
 
     eprintln!(
-        "[sysspectogram-agent] host={host} mode={effective_mode} peer_socket={} poll={}ms metrics={}ms crossview={} baseline_poll={}",
+        "[sysspectogram-agent] host={host} mode={effective_mode} peer_socket={} poll={}ms metrics={}ms network_sensor={} network_interval={}s crossview={} baseline_poll={}",
         args.socket.display(),
         args.poll_ms,
         args.metrics_ms,
+        args.network_sensor,
+        args.network_interval_sec.clamp(10, 300),
         args.crossview,
         args.kirk_baseline_poll
     );
@@ -448,14 +464,12 @@ fn main() {
     let metrics_every = if args.metrics_ms == 0 {
         None
     } else {
-        Some(Duration::from_millis(args.metrics_ms.max(200)))
+        Some(Duration::from_millis(args.metrics_ms.clamp(200, 300_000)))
     };
     let mut last_flush = Instant::now();
-    let mut last_metrics = Instant::now();
     let mut last_guard_check = Instant::now();
     let mut last_pids = Instant::now();
     let mut guard_alerted = false;
-    let _ = metrics.sample();
     let onnx_scorer = open_onnx_scorer(&args);
     let emit_alert = |alert: &crate::types::AgentAlert| {
         let mut owned = alert.clone();
@@ -464,6 +478,145 @@ fn main() {
             eprintln!("[sysspectogram-agent] emit: {e}");
         }
     };
+
+    let metrics_thread = if let Some(every) = metrics_every {
+        match Emitter::new(&args.socket, None, None) {
+            Ok(metrics_emitter) => {
+                let history_capacity = args.metrics_history;
+                let sample_host = host.clone();
+                let thread_running = running.clone();
+                match std::thread::Builder::new()
+                    .name("metrics-sampler".into())
+                    .spawn(move || {
+                        let emitter = metrics_emitter;
+                        let mut sampler = if history_capacity == 60 {
+                            MetricsSampler::new(sample_host)
+                        } else {
+                            MetricsSampler::with_history_capacity(sample_host, history_capacity)
+                        };
+                        let mut next_sample = Instant::now();
+                        let mut missed_intervals = 0u64;
+                        while thread_running.load(Ordering::SeqCst) {
+                            let now = Instant::now();
+                            if now < next_sample {
+                                std::thread::sleep(
+                                    next_sample
+                                        .saturating_duration_since(now)
+                                        .min(Duration::from_millis(100)),
+                                );
+                                continue;
+                            }
+
+                            match sampler.sample() {
+                                Ok(sample) => {
+                                    if let Err(error) = emitter.emit_metrics(&sample) {
+                                        eprintln!("[sysspectogram-agent] metrics emit: {error}");
+                                    }
+                                }
+                                Err(error) => eprintln!("[sysspectogram-agent] metrics: {error}"),
+                            }
+
+                            next_sample += every;
+                            let completed_at = Instant::now();
+                            if completed_at > next_sample {
+                                let late_by = completed_at.duration_since(next_sample);
+                                let skipped = (late_by.as_nanos() / every.as_nanos()) + 1;
+                                missed_intervals = missed_intervals
+                                    .saturating_add(u64::try_from(skipped).unwrap_or(u64::MAX));
+                                let steps = u32::try_from(skipped).unwrap_or(u32::MAX);
+                                next_sample = next_sample
+                                    .checked_add(every.saturating_mul(steps))
+                                    .unwrap_or_else(|| completed_at + every);
+                                eprintln!("[sysspectogram-agent] metrics missed_intervals={missed_intervals}");
+                            }
+                        }
+                    }) {
+                    Ok(handle) => Some(handle),
+                    Err(error) => {
+                        eprintln!("[sysspectogram-agent] metrics thread: {error}");
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("[sysspectogram-agent] metrics socket: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let network_thread = if args.network_sensor {
+        let every = Duration::from_secs(args.network_interval_sec.clamp(10, 300));
+        match Emitter::new(&args.socket, args.jsonl.as_deref(), hmac.clone()) {
+            Ok(network_emitter) => {
+                let network_host = host.clone();
+                let thread_running = running.clone();
+                match std::thread::Builder::new()
+                    .name("network-sampler".into())
+                    .spawn(move || {
+                        let mut sensor = NetworkSensor::new();
+                        if let Err(error) = sensor.sample(&network_host) {
+                            eprintln!("[sysspectogram-agent] network baseline: {error}");
+                        }
+                        let mut next_sample = Instant::now() + every;
+                        let mut last_error = String::new();
+                        while thread_running.load(Ordering::SeqCst) {
+                            let now = Instant::now();
+                            if now < next_sample {
+                                std::thread::sleep(
+                                    next_sample
+                                        .saturating_duration_since(now)
+                                        .min(Duration::from_millis(100)),
+                                );
+                                continue;
+                            }
+                            match sensor.sample(&network_host) {
+                                Ok(Some(alert)) => {
+                                    last_error.clear();
+                                    if let Err(error) = network_emitter.emit_alert(&alert) {
+                                        eprintln!("[sysspectogram-agent] network emit: {error}");
+                                    }
+                                }
+                                Ok(None) => last_error.clear(),
+                                Err(error) => {
+                                    let message = error.to_string();
+                                    if message != last_error {
+                                        eprintln!(
+                                            "[sysspectogram-agent] network sampler: {message}"
+                                        );
+                                        last_error = message;
+                                    }
+                                }
+                            }
+                            next_sample = Instant::now() + every;
+                        }
+                    }) {
+                    Ok(handle) => Some(handle),
+                    Err(error) => {
+                        eprintln!("[sysspectogram-agent] network sampler thread: {error}");
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("[sysspectogram-agent] network sampler socket: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut fallback_metrics = if metrics_every.is_some() && metrics_thread.is_none() {
+        eprintln!("[sysspectogram-agent] using main-loop metrics fallback");
+        Some(MetricsSampler::with_history_capacity(
+            host.clone(),
+            args.metrics_history,
+        ))
+    } else {
+        None
+    };
+    let mut last_metrics = Instant::now();
 
     while running.load(Ordering::SeqCst) {
         match watcher.poll() {
@@ -486,7 +639,13 @@ fn main() {
         }
         #[cfg(feature = "ebpf")]
         if let Some(ref ebpf) = ebpf_rt {
-            while let Some(alert) = ebpf.try_recv() {
+            for _ in 0..32 {
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Some(alert) = ebpf.try_recv() else {
+                    break;
+                };
                 emit_alert(&alert);
             }
         }
@@ -571,19 +730,32 @@ fn main() {
             last_pids = Instant::now();
         }
 
-        if let Some(every) = metrics_every {
+        if let (Some(every), Some(sampler)) = (metrics_every, fallback_metrics.as_mut()) {
             if last_metrics.elapsed() >= every {
-                match metrics.sample() {
-                    Ok(s) => {
-                        let _ = emitter.emit_metrics(&s);
+                match sampler.sample() {
+                    Ok(sample) => {
+                        if let Err(error) = emitter.emit_metrics(&sample) {
+                            eprintln!("[sysspectogram-agent] metrics emit: {error}");
+                        }
                     }
-                    Err(e) => eprintln!("[sysspectogram-agent] metrics: {e}"),
+                    Err(error) => eprintln!("[sysspectogram-agent] metrics: {error}"),
                 }
                 last_metrics = Instant::now();
             }
         }
 
         std::thread::sleep(poll);
+    }
+
+    if let Some(handle) = metrics_thread {
+        if handle.join().is_err() {
+            eprintln!("[sysspectogram-agent] metrics thread panicked");
+        }
+    }
+    if let Some(handle) = network_thread {
+        if handle.join().is_err() {
+            eprintln!("[sysspectogram-agent] network sampler thread panicked");
+        }
     }
 
     if clean_exit.load(Ordering::SeqCst) {
@@ -781,7 +953,14 @@ fn build_phoenix_respawn_args(args: &Args, host: &str, root_watch: bool) -> Vec<
         args.clean_marker.display().to_string(),
         "--metrics-ms".into(),
         args.metrics_ms.to_string(),
+        "--metrics-history".into(),
+        args.metrics_history.clamp(1, 300).to_string(),
     ];
+    if args.network_sensor {
+        respawn_args.push("--network-sensor".into());
+        respawn_args.push("--network-interval-sec".into());
+        respawn_args.push(args.network_interval_sec.clamp(10, 300).to_string());
+    }
     if let Some(ref j) = args.jsonl {
         respawn_args.push("--jsonl".into());
         respawn_args.push(j.display().to_string());
@@ -917,14 +1096,27 @@ mod respawn_args_tests {
             "/usr/sbin/cron",
             "--metrics-ms",
             "2500",
+            "--metrics-history",
+            "90",
         ]);
         let out = build_phoenix_respawn_args(&args, "host-x", true);
-        assert!(out.windows(2).any(|w| w[0] == "--guard-pidfile"
-            && w[1] == "/var/lib/sysspectogram/state/guard.pid"));
-        assert!(out.windows(2).any(|w| w[0] == "--watchdog-pidfile"
-            && w[1] == "/run/sysspectogram/watchdog.pid"));
-        assert!(out.windows(2).any(|w| w[0] == "--root-allow" && w[1] == "/usr/sbin/cron"));
-        assert!(out.windows(2).any(|w| w[0] == "--metrics-ms" && w[1] == "2500"));
+        assert!(
+            out.windows(2)
+                .any(|w| w[0] == "--guard-pidfile"
+                    && w[1] == "/var/lib/sysspectogram/state/guard.pid")
+        );
+        assert!(out
+            .windows(2)
+            .any(|w| w[0] == "--watchdog-pidfile" && w[1] == "/run/sysspectogram/watchdog.pid"));
+        assert!(out
+            .windows(2)
+            .any(|w| w[0] == "--root-allow" && w[1] == "/usr/sbin/cron"));
+        assert!(out
+            .windows(2)
+            .any(|w| w[0] == "--metrics-ms" && w[1] == "2500"));
+        assert!(out
+            .windows(2)
+            .any(|w| w[0] == "--metrics-history" && w[1] == "90"));
         assert!(out.iter().any(|a| a == "--root-watch"));
     }
 

@@ -148,9 +148,8 @@ impl SymbolBaseline {
         }
         let v: serde_json::Value = serde_json::from_slice(&body)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let bl = Self::from_json_value(&v).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "invalid baseline json")
-        })?;
+        let bl = Self::from_json_value(&v)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid baseline json"))?;
         Ok((bl, expected))
     }
 }
@@ -187,7 +186,10 @@ impl BaselineMonitor {
         Self {
             sealed,
             kallsyms: Path::new("/proc/kallsyms").to_path_buf(),
-            names: DEFAULT_WATCH_SYMBOLS.iter().map(|s| (*s).to_string()).collect(),
+            names: DEFAULT_WATCH_SYMBOLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
             interval: std::time::Duration::from_secs(interval_sec.max(30)),
             last: std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_secs(u64::MAX / 4))
@@ -253,7 +255,11 @@ mod tests {
         let dir = std::env::temp_dir();
         let p1 = dir.join(format!("ss-kallsyms-a-{}", std::process::id()));
         let p2 = dir.join(format!("ss-kallsyms-b-{}", std::process::id()));
-        fs::write(&p1, "ffffffff81000000 T sys_call_table\nffffffff81000010 T do_exit\n").unwrap();
+        fs::write(
+            &p1,
+            "ffffffff81000000 T sys_call_table\nffffffff81000010 T do_exit\n",
+        )
+        .unwrap();
         fs::write(&p2, "ffffffff81000000 T sys_call_table\n").unwrap();
         let b1 = SymbolBaseline::from_kallsyms(&p1, &["sys_call_table", "do_exit"]).unwrap();
         let b2 = SymbolBaseline::from_kallsyms(&p2, &["sys_call_table", "do_exit"]).unwrap();
@@ -263,7 +269,11 @@ mod tests {
         assert!(d.iter().any(|x| x.contains("do_exit")));
         // address change alone is NOT drift
         let p3 = dir.join(format!("ss-kallsyms-c-{}", std::process::id()));
-        fs::write(&p3, "deadbeef01000000 T sys_call_table\ndeadbeef01000010 T do_exit\n").unwrap();
+        fs::write(
+            &p3,
+            "deadbeef01000000 T sys_call_table\ndeadbeef01000010 T do_exit\n",
+        )
+        .unwrap();
         let b3 = SymbolBaseline::from_kallsyms(&p3, &["sys_call_table", "do_exit"]).unwrap();
         let _ = fs::remove_file(&p3);
         assert!(b1.drift(&b3).is_empty());

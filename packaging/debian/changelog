@@ -1,3 +1,11 @@
+sysspectogram (1.6.0-1) unstable; urgency=medium
+
+  * Add Rust agent metrics shadow metadata and event provenance.
+  * Add optional network-connect telemetry and bounded incident evidence.
+  * Fix permanent ban handling and timestamped incident spectrograms.
+
+ -- SysSpectogram <noreply@sysspectogram.local>  Sun, 29 Nov 2026 00:47:36 +0300
+
 sysspectogram (1.5.0-1) unstable; urgency=medium
 
   * Release 1.5.0.

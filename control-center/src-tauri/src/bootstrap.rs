@@ -19,9 +19,7 @@ pub fn github_repo() -> String {
     match std::env::var("SYSSPECTOGRAM_GITHUB_REPO") {
         Ok(repo) if !repo.is_empty() => {
             if std::env::var("SYSSPECTOGRAM_DEV").ok().as_deref() == Some("1") {
-                eprintln!(
-                    "WARNING: SYSSPECTOGRAM_DEV=1 using alternate GitHub repo {repo}"
-                );
+                eprintln!("WARNING: SYSSPECTOGRAM_DEV=1 using alternate GitHub repo {repo}");
                 repo
             } else {
                 eprintln!(
@@ -94,10 +92,7 @@ fn minisign_bin() -> Result<&'static str, String> {
     } else if Path::new("/usr/local/bin/minisign").is_file() {
         Ok("/usr/local/bin/minisign")
     } else {
-        Err(
-            "minisign not found at /usr/bin/minisign (or /usr/local/bin); install minisign"
-                .into(),
-        )
+        Err("minisign not found at /usr/bin/minisign (or /usr/local/bin); install minisign".into())
     }
 }
 
@@ -111,11 +106,7 @@ fn trusted_comment_from_output(out: &str) -> Option<String> {
 }
 
 fn verify_trusted_comment(comment: &str, tag: &str, filename: &str) -> Result<(), String> {
-    let want = format!(
-        "sysspectogram {} {}",
-        tag.trim(),
-        filename.trim()
-    );
+    let want = format!("sysspectogram {} {}", tag.trim(), filename.trim());
     if comment.trim() != want {
         return Err(format!(
             "minisign trusted comment mismatch: got {comment:?}, want {want:?}"
@@ -142,7 +133,9 @@ pub fn try_minisign(
             sig.to_str().unwrap_or(""),
         ])
         .output()
-        .map_err(|e| format!("minisign not available ({e}); install minisign (signatures are mandatory)"))?;
+        .map_err(|e| {
+            format!("minisign not available ({e}); install minisign (signatures are mandatory)")
+        })?;
     if !output.status.success() {
         return Err(format!("minisign verify failed ({})", output.status));
     }

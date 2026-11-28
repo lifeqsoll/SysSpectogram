@@ -574,23 +574,55 @@ def _cmd_configure(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_jsonl(path: Path) -> list[dict]:
+MAX_INCIDENT_SOURCE_RECORD_BYTES = 1_048_576
+
+
+def _load_jsonl(path: Path, *, max_records: int = 100_000) -> tuple[list[dict], int]:
+    import heapq
+    from itertools import count
+
+    from sysspectogram.incident.normalize import to_epoch
+
+    if not path.exists():
+        return [], 0
+    capacity = max(1, min(int(max_records), 1_000_000))
+    retained: list[tuple[float, int, dict]] = []
+    sequence = count()
+    dropped = 0
+    for obj in _iter_jsonl(path):
+        timestamp = to_epoch(obj.get("ts"))
+        entry = (timestamp if timestamp is not None else float("-inf"), next(sequence), obj)
+        if len(retained) < capacity:
+            heapq.heappush(retained, entry)
+        elif entry[:2] > retained[0][:2]:
+            heapq.heapreplace(retained, entry)
+            dropped += 1
+        else:
+            dropped += 1
+    return [entry[2] for entry in sorted(retained)], dropped
+
+
+def _iter_jsonl(path: Path):
+    """Yield valid JSON object records without per-file truncation."""
     import json
 
     if not path.exists():
-        return []
-    out: list[dict] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-    return out
+        return
+    with path.open("rb") as stream:
+        while True:
+            line = stream.readline(MAX_INCIDENT_SOURCE_RECORD_BYTES + 1)
+            if not line:
+                break
+            if len(line) > MAX_INCIDENT_SOURCE_RECORD_BYTES:
+                while line and not line.endswith(b"\n"):
+                    line = stream.readline(MAX_INCIDENT_SOURCE_RECORD_BYTES + 1)
+                continue
+            try:
+                obj = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if isinstance(obj, dict):
+                yield obj
 
 
 def _cmd_spectro(args: argparse.Namespace) -> int:
@@ -624,34 +656,128 @@ def _cmd_spectro(args: argparse.Namespace) -> int:
 
 
 def _cmd_incidents(args: argparse.Namespace) -> int:
+    import heapq
+    from itertools import count
     import json
+    import socket
 
     from sysspectogram.incident.correlator import DEFAULT_WINDOW_SEC, correlate
+    from sysspectogram.incident.normalize import to_epoch
     from sysspectogram.incident.report import render_html, render_markdown
-    from sysspectogram.incident.store import find_incident, upsert_incidents
+    from sysspectogram.incident.store import find_incident, read_incidents, upsert_incidents
 
-    store = _resolve(args.store)
     action = args.incidents_action
+    if action == "prune-evidence":
+        from sysspectogram.incident.evidence import prune_evidence
+
+        cfg = load_config(getattr(args, "config", None))
+        forensic = cfg.get("forensic") or {}
+        removed_bytes = prune_evidence(
+            state_root() / "state" / "evidence",
+            retention_days=int(forensic.get("retention_days", 7)),
+            max_disk_mb=int(forensic.get("max_disk_mb", 256)),
+        )
+        console.print(f"evidence pruned bytes={removed_bytes}")
+        return 0
+    store = _resolve(args.store)
     if action == "list":
         sources = args.source or [
             "reports/alerts.jsonl",
             "reports/agent.jsonl",
             "reports/perimeter.jsonl",
         ]
-        events: list[dict] = []
+        max_events = max(1, min(int(args.max_events), 1_000_000))
+        retained: list[tuple[float, int, dict]] = []
+        sequence = count()
+        dropped_events = 0
         for src in sources:
-            events.extend(_load_jsonl(_resolve(src)))
+            for event in _iter_jsonl(_resolve(src)):
+                timestamp = to_epoch(event.get("ts"))
+                entry = (
+                    timestamp if timestamp is not None else float("-inf"),
+                    next(sequence),
+                    event,
+                )
+                if len(retained) < max_events:
+                    heapq.heappush(retained, entry)
+                elif entry[:2] > retained[0][:2]:
+                    heapq.heapreplace(retained, entry)
+                    dropped_events += 1
+                else:
+                    dropped_events += 1
+        events = [entry[2] for entry in sorted(retained)]
         window = float(args.window) if args.window is not None else DEFAULT_WINDOW_SEC
         incidents = correlate(events, window_sec=window, min_events=max(1, args.min_events))
         if not args.no_save and incidents:
-            upsert_incidents(store, incidents)
+            cfg = load_config(getattr(args, "config", None))
+            forensic = cfg.get("forensic") or {}
+            incident_store_cfg = cfg.get("incident_store") or {}
+            local_host_id = str(
+                (cfg.get("host") or {}).get("id") or socket.gethostname()
+            )
+            previous_by_id = {
+                str(previous.get("id")): previous
+                for previous in read_incidents(
+                    store,
+                    max_records=int(incident_store_cfg.get("max_records", 10_000)),
+                )
+                if previous.get("id") is not None
+            }
+            if isinstance(forensic, dict) and forensic.get("enabled") is True:
+                from sysspectogram.incident.evidence import capture_bundle
+
+                root = state_root()
+                evidence_dir = root / "state" / "evidence"
+                ts_cfg = cfg.get("timeseries") or {}
+                ts_rel = Path(str(ts_cfg.get("path") or "state/timeseries.sqlite"))
+                metrics_path = ts_rel if ts_rel.is_absolute() else root / ts_rel
+                response_audit_path = root / "reports" / "response_audit.jsonl"
+                for incident in incidents:
+                    if str(incident.get("host_id") or "") != local_host_id:
+                        console.print(
+                            "[yellow]evidence capture skipped[/] "
+                            f"incident={incident['id']} host={incident.get('host_id')!r} "
+                            "does not match the local metrics host"
+                        )
+                        continue
+                    try:
+                        reference = capture_bundle(
+                            incident,
+                            metrics_path=metrics_path,
+                            response_audit_path=response_audit_path,
+                            evidence_dir=evidence_dir,
+                            retention_days=int(forensic.get("retention_days", 7)),
+                            max_disk_mb=int(forensic.get("max_disk_mb", 256)),
+                            previous_reference=(
+                                previous_by_id.get(str(incident.get("id")), {}).get("evidence")
+                            ),
+                        )
+                    except (OSError, ValueError) as exc:
+                        console.print(f"[yellow]evidence capture skipped[/] {exc}")
+                        continue
+                    if reference is not None:
+                        incident["evidence"] = reference
+                    else:
+                        console.print(
+                            f"[yellow]evidence capture skipped[/] incident={incident['id']} bundle exceeds limits or has invalid metadata"
+                        )
+            upsert_incidents(
+                store,
+                incidents,
+                max_records=int(incident_store_cfg.get("max_records", 10_000)),
+                retention_days=int(incident_store_cfg.get("retention_days", 365)),
+                max_disk_mb=int(incident_store_cfg.get("max_disk_mb", 256)),
+            )
         for inc in incidents:
             console.print(
                 f"{inc['id']} {inc['severity']:<8} events={inc['event_count']:<4} "
                 f"host={inc['host_id'] or '-'} attack={','.join(inc['attack']) or '-'} "
                 f"| {inc['reason']}"
             )
-        console.print(f"incidents={len(incidents)} sources={len(sources)} events={len(events)}")
+        console.print(
+            f"incidents={len(incidents)} sources={len(sources)} "
+            f"events={len(events)} dropped_events={dropped_events}"
+        )
         return 0
     if action == "show":
         inc = find_incident(store, args.id)
@@ -659,6 +785,27 @@ def _cmd_incidents(args: argparse.Namespace) -> int:
             console.print(f"[red]incident not found[/] {args.id}")
             return 1
         print(json.dumps(inc, ensure_ascii=False))
+        return 0
+    if action == "verify-evidence":
+        import re
+
+        from sysspectogram.incident.evidence import verify_bundle
+
+        inc = find_incident(store, args.id)
+        if inc is None:
+            console.print(f"[red]incident not found[/] {args.id}")
+            return 1
+        evidence = inc.get("evidence")
+        filename = evidence.get("file") if isinstance(evidence, dict) else None
+        digest = evidence.get("sha256") if isinstance(evidence, dict) else None
+        if not isinstance(filename, str) or re.fullmatch(r"[0-9a-f]{64}\.json", filename) is None:
+            console.print("[red]evidence reference missing or invalid[/]")
+            return 1
+        path = state_root() / "state" / "evidence" / filename
+        if not isinstance(digest, str) or not verify_bundle(path, digest):
+            console.print("[red]evidence integrity check failed[/]")
+            return 1
+        console.print(f"[green]evidence integrity verified[/] {filename}")
         return 0
     if action == "report":
         inc = find_incident(store, args.id)
@@ -3096,6 +3243,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     inc_list.add_argument("--window", type=float, default=None, help="grouping window in seconds (default 300)")
     inc_list.add_argument("--min-events", type=int, default=1)
+    inc_list.add_argument(
+        "--max-events",
+        type=int,
+        default=100_000,
+        help="maximum input events retained in memory (1..1,000,000; oldest timestamps are dropped)",
+    )
     inc_list.add_argument("--store", default="reports/incidents.jsonl")
     inc_list.add_argument("--no-save", action="store_true", help="do not write the store")
     inc_list.set_defaults(func=_cmd_incidents)
@@ -3109,6 +3262,13 @@ def build_parser() -> argparse.ArgumentParser:
     inc_rep.add_argument("--out", default=None)
     inc_rep.add_argument("--store", default="reports/incidents.jsonl")
     inc_rep.set_defaults(func=_cmd_incidents)
+    inc_verify = inc_sub.add_parser("verify-evidence", help="verify an incident evidence bundle SHA-256")
+    inc_verify.add_argument("id")
+    inc_verify.add_argument("--store", default="reports/incidents.jsonl")
+    inc_verify.set_defaults(func=_cmd_incidents)
+    inc_prune = inc_sub.add_parser("prune-evidence", help="explicitly apply forensic evidence retention")
+    inc_prune.add_argument("--config", default=None, help="config file for forensic retention limits")
+    inc_prune.set_defaults(func=_cmd_incidents)
 
     lab = sub.add_parser("lab", help="localhost-only lab runs with an expected alert (Control Center)")
     lab_sub = lab.add_subparsers(dest="lab_action", required=True)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sysspectogram"
-version = "1.5.0"
+version = "1.6.0"
 description = "Self-hosted Linux VPS / host guard: plain-language alerts, Telegram, charts in a desktop app, optional web UI, Rust integrity agent, and optional host ML (train elsewhere — run ONNX on the VPS)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -48,6 +48,7 @@ sysspectogram = [
 ]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 markers = [
     "nft_real: real nft named-set bans (needs root + nft; run under unshare -n)",

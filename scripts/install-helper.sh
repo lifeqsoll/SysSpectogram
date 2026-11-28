@@ -36,8 +36,10 @@ install -Dm755 "${BIN}" /usr/lib/sysspectogram/sysspectogram-helper
 install -Dm644 "${ROOT}/packaging/helper/sysspectogram-helper.service" /etc/systemd/system/sysspectogram-helper.service
 install -Dm644 "${ROOT}/packaging/polkit/org.sysspectogram.helper.policy" /usr/share/polkit-1/actions/org.sysspectogram.helper.policy
 install -Dm644 "${ROOT}/packaging/helper/sysusers.conf" /usr/lib/sysusers.d/sysspectogram.conf
+install -Dm644 "${ROOT}/packaging/helper/sysspectogram-ban-state.conf" /usr/lib/tmpfiles.d/sysspectogram-ban-state.conf
 
 systemd-sysusers /usr/lib/sysusers.d/sysspectogram.conf
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/sysspectogram-ban-state.conf
 systemctl daemon-reload
 systemctl enable sysspectogram-helper.service
 # restart, not enable --now: a running helper keeps the old binary and unit.

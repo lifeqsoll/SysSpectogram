@@ -53,7 +53,7 @@ loginctl enable-linger "$USER"
 ```bash
 export SYSSPECTOGRAM_HOME="${SYSSPECTOGRAM_HOME:-$HOME/.local/share/sysspectogram}"
 source "$SYSSPECTOGRAM_HOME/.venv/bin/activate"
-python -m sysspectogram home update --tag v1.5.0
+python -m sysspectogram home update --tag v1.6.0
 systemctl --user restart sysspectogram-protect.service
 ```
 

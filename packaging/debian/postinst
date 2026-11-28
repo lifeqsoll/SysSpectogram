@@ -17,6 +17,7 @@ if [ ! -s /var/lib/sysspectogram/state/agent_hmac.secret ]; then
 fi
 chown root:sysspectogram /var/lib/sysspectogram/state/agent_hmac.secret
 chmod 0640 /var/lib/sysspectogram/state/agent_hmac.secret
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/sysspectogram-ban-state.conf
 
 #DEBHELPER#
 exit 0

@@ -63,6 +63,28 @@ Fusion is renormalized so the two weights sum to 1.
 | --- | --- | --- | --- |
 | `default_threshold` | float | `0.5` | Fallback only; trained `artifacts/meta.json` threshold is used at inference |
 
+## `forensic`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Save a privacy-filtered, bounded local evidence bundle when `incidents list` saves incidents |
+| `retention_days` | int | `7` | Retention age applied by the explicit `incidents prune-evidence` command (1–3650 days) |
+| `max_disk_mb` | int | `256` | Maximum aggregate JSON bundle storage; oldest files are pruned only by the explicit retention command (1–10240 MB) |
+
+Bundles contain normalized rule signals and allowlisted metrics. Raw alert text,
+extras, command lines, traffic payloads, and arbitrary file contents are omitted.
+Files use owner-only permissions and include a SHA-256 reference for integrity
+checks. A local hash detects accidental changes; it cannot prevent a compromised
+root account from changing or deleting local evidence.
+
+## `incident_store`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `retention_days` | int | `365` | Prune older incident records when the store is updated (1–3650 days) |
+| `max_records` | int | `10000` | Maximum retained `incident.v1` records (1–100000); oldest first |
+| `max_disk_mb` | int | `256` | Maximum incident JSONL store size in MB (1–10240); oldest first |
+
 ---
 
 ## `host` / `perimeter` / `recon` / `telegram` / `web` / `agent`
@@ -85,6 +107,10 @@ Notable keys (see `configs/default.yaml` for the full file):
 | `telegram.notify` | `groups` / `rules` | see yaml | Push filters; live via `/notify` ([TELEGRAM.md](TELEGRAM.md)) |
 | `agent` | `mode` | `userspace` | `userspace` or `ebpf` (attach needs root; musl release builds link eBPF) |
 | `agent` | `require_hmac` | `true` | Reject unsigned critical agent rules |
+| `agent` | `metrics_shadow` | `false` | Compare time-adjacent Rust CPU, memory and network fields with Python rows for diagnostics only |
+| `agent` | `metrics_history` | `60` | Keep the latest 1–300 Rust samples in memory; default 60 |
+| `agent.network_sensor.enabled` | bool | `false` | Optional process-attributed userspace TCP snapshots from procfs; no additional eBPF hooks |
+| `agent.network_sensor.interval_sec` | int | `15` | Bounded process/socket scan interval (10–300 seconds) |
 | `agent` | `root_watch` | `true` | Unexpected uid=0 via ProcWatcher ([ROOT_WATCH.md](ROOT_WATCH.md)) |
 | `agent` | `root_learn_sec` | `300` | Baseline root PIDs before alert |
 | `root_watch` | `enabled` | `false` | Python poller — only if agent disabled |

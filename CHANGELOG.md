@@ -5,15 +5,45 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Older release write-ups: [docs/RELEASE_v1.5.0.md](docs/RELEASE_v1.5.0.md),
+Latest release write-up: [docs/RELEASE_v1.6.0.md](docs/RELEASE_v1.6.0.md).
+Older releases: [docs/RELEASE_v1.5.0.md](docs/RELEASE_v1.5.0.md),
 [docs/RELEASE_v1.4.0.md](docs/RELEASE_v1.4.0.md),
 [docs/RELEASE_v1.3.3.md](docs/RELEASE_v1.3.3.md) (and earlier `docs/RELEASE_*.md`).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-29
+
 ### Added
 
+- Rust agent metrics shadow comparison with bounded history, named feature metadata, and explicit source-health reporting. Python remains the CSV and ML source; Rust substitution is opt-in.
+- Shared event identity and provenance across the Rust agent, Python bridge, perimeter mirror, incident correlation, and Control Center incident detail.
+- Optional procfs/eBPF network-connect telemetry with a userspace fallback, bounded per-class queues, and quiet-by-default network notifications.
+- Bounded incident evidence bundles with allowlisted metrics and action metadata, immutable digest references, explicit verification and pruning commands, and HH:MM:SS timeline axes.
+- Rust preprocessing primitives checked against frozen Python-generated fixtures for scaler transforms and Isolation Forest window statistics.
 - Optional localhost HTTP proxy for Telegram Bot API (`telegram.api_proxy` / `TELEGRAM_API_PROXY`), with one direct attempt if the local proxy is down ([TELEGRAM.md](docs/TELEGRAM.md)).
+
+### Changed
+
+- Release musl agent includes the eBPF feature and falls back to proc mode when probes cannot attach; connect-ring setup failures do not disable core probes.
+- Ban requests use an explicit permanent mode while missing/null TTL retains the finite default. Confirmed timed nft members refresh or promote through one atomic batch.
+- Guard and helper share a root-owned process lock across nft ban-state reads and mutations so a concurrent finite refresh cannot undo a permanent promotion.
+- Incident refresh retains valid prior evidence, reuses unchanged verified bundles, and keeps global input limits independent of source-file order.
+- Incident retention follows the latest event timestamp; timeline rows retain valid event provenance and malformed/nonfinite legacy records no longer block refresh.
+- Frontend development dependencies are updated to patched Svelte/Vite/Vitest releases; `npm audit` reports no vulnerable packages.
+
+### Fixed
+
+- Permanent SSH bans and active-session manual overrides follow explicit confirmation and never-ban protections.
+- Malformed agent records no longer stop delivery of later valid events; unavailable metrics and process timestamps retain their correct meaning and alignment.
+- Network snapshot cooldowns distinguish processes, malformed `comm` values are rejected safely, and agent datagram writes cannot block indefinitely during shutdown.
+- Incident retention CLI, oversized-row handling, concurrent store updates, and evidence-reference preservation are covered by regressions.
+
+### Known limitations
+
+- Rust host preprocessing has fixture-level parity only. No frozen host CNN/IF artifacts were available for end-to-end score parity, so Python remains the ML inference path.
+- eBPF attach, live nft namespace behavior, and release signing with repository secrets were not exercised in the local worktree.
+- Procfs/eBPF network visibility is best-effort and does not inspect packet contents or prove a connect syscall succeeded.
 
 ## [1.5.0] - 2026-11-21
 

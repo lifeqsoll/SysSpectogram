@@ -60,7 +60,7 @@ Use **`/notify`** (or Menu → Notify): toggle groups (`internet_noise`, `port_s
 ```bash
 export SYSSPECTOGRAM_HOME="${SYSSPECTOGRAM_HOME:-$HOME/.local/share/sysspectogram}"
 source "$SYSSPECTOGRAM_HOME/.venv/bin/activate"
-python -m sysspectogram home update --tag v1.5.0   # or latest tag
+python -m sysspectogram home update --tag v1.6.0   # or latest tag
 systemctl --user restart sysspectogram-protect.service
 # optional: re-run signed install-helper-from-release.sh for the same tag
 ```

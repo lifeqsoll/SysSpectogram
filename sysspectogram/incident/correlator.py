@@ -19,6 +19,35 @@ from sysspectogram.incident.normalize import SEVERITY_ORDER, normalize
 SCHEMA = "incident.v1"
 DEFAULT_WINDOW_SEC = 300.0
 MAX_TIMELINE = 200
+_SOURCE_QUALITY_ORDER = {
+    "direct": 5,
+    "sampled": 4,
+    "inferred": 3,
+    "derived": 2,
+    "unknown": 1,
+}
+
+
+def _merge_duplicate_event(primary: dict[str, Any], duplicate: dict[str, Any]) -> None:
+    """Keep one event while combining provenance and the richest attribution."""
+    primary_quality = _SOURCE_QUALITY_ORDER.get(primary.get("source_quality"), 0)
+    duplicate_quality = _SOURCE_QUALITY_ORDER.get(duplicate.get("source_quality"), 0)
+    if duplicate_quality > primary_quality:
+        for field in ("kind", "rule_id", "message", "source", "source_quality", "timestamp_source"):
+            if duplicate.get(field) not in (None, ""):
+                primary[field] = duplicate[field]
+    primary["severity"] = max(
+        (primary["severity"], duplicate["severity"]),
+        key=lambda value: SEVERITY_ORDER.get(value, 2),
+    )
+    if duplicate.get("risk") is not None and (
+        primary.get("risk") is None or duplicate_quality >= primary_quality
+    ):
+        primary["risk"] = duplicate["risk"]
+    primary["ts"] = min(primary["ts"], duplicate["ts"])
+    entities = primary["entities"]
+    for key, values in duplicate["entities"].items():
+        entities[key] = sorted(set(entities.get(key, ())) | set(values))
 
 
 class _UnionFind:
@@ -75,16 +104,34 @@ def _build_incident(
         reason = f"{len(members)} events grouped by time on this host"
     if len(members) == 1:
         reason = "single event"
-    timeline = [
-        {
-            "ts": m["ts"],
-            "rule_id": m["rule_id"],
-            "kind": m["kind"],
-            "severity": m["severity"],
-            "message": m["message"],
-        }
-        for m in members[:MAX_TIMELINE]
+    risk_explanation = [
+        f"{len(members)} correlated event{'s' if len(members) != 1 else ''}",
+        f"highest severity: {severity}",
     ]
+    if len(rules) > 1:
+        risk_explanation.append(f"{len(rules)} distinct detection rules")
+    if shared_keys:
+        risk_explanation.append(f"shared entities: {', '.join(sorted(shared_keys))}")
+    if risks:
+        risk_explanation.append("includes a source-provided risk score")
+    timeline = []
+    for member in members[:MAX_TIMELINE]:
+        row = {
+            "ts": member["ts"],
+            "rule_id": member["rule_id"],
+            "kind": member["kind"],
+            "severity": member["severity"],
+            "message": member["message"],
+        }
+        for provenance_key in (
+            "event_id",
+            "source",
+            "source_quality",
+            "timestamp_source",
+        ):
+            if member.get(provenance_key) is not None:
+                row[provenance_key] = member[provenance_key]
+        timeline.append(row)
     return {
         "schema": SCHEMA,
         "id": incident_id,
@@ -95,6 +142,7 @@ def _build_incident(
         "event_count": len(members),
         "severity": severity,
         "risk_max": max(risks) if risks else None,
+        "risk_explanation": risk_explanation,
         "rules": rules,
         "entities": {k: sorted(v)[:20] for k, v in sorted(entities.items())},
         "attack": sorted(attack),
@@ -112,9 +160,17 @@ def correlate(
 ) -> list[dict[str, Any]]:
     """Return incidents sorted by first timestamp."""
     normalized: list[dict[str, Any]] = []
+    seen_event_ids: dict[tuple[str, str], int] = {}
     for idx, raw in enumerate(events):
         rec = normalize(raw, source_index=idx)
         if rec is not None:
+            event_id = rec.get("event_id")
+            if event_id is not None:
+                dedup_key = (rec["host_id"], event_id)
+                if dedup_key in seen_event_ids:
+                    _merge_duplicate_event(normalized[seen_event_ids[dedup_key]], rec)
+                    continue
+                seen_event_ids[dedup_key] = len(normalized)
             normalized.append(rec)
     normalized.sort(key=lambda e: (e["host_id"], e["ts"]))
 

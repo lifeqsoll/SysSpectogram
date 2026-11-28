@@ -113,8 +113,7 @@ mod tests {
         let mut a = Alert::new("scan", "warn", "port scan");
         a.ip = Some("203.0.113.1".into());
         a.port = Some(22);
-        a.extras
-            .insert("fails".into(), serde_json::json!(9));
+        a.extras.insert("fails".into(), serde_json::json!(9));
         a.ts = 1_700_000_000.5;
 
         let j = a.to_json().unwrap();

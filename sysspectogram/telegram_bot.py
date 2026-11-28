@@ -342,7 +342,7 @@ class TelegramBot:
         if ip:
             t1h = self.tokens.issue("ban", {"ip": ip, "ttl": 3600})
             t24 = self.tokens.issue("ban", {"ip": ip, "ttl": 86400})
-            tperm = self.tokens.issue("ban", {"ip": ip, "ttl": None})
+            tperm = self.tokens.issue("ban", {"ip": ip, "ttl": None, "permanent": True})
             rows.append(
                 [
                     _btn("Ban 1h", f"ask|{t1h}"),
@@ -958,14 +958,17 @@ class TelegramBot:
             elif cmd == "/ban" and args:
                 ip = args[0]
                 ttl: float | None = 3600.0
+                permanent = False
                 if len(args) > 1:
                     if args[1] in {"perm", "permanent", "0"}:
                         ttl = None
+                        permanent = True
                     else:
                         ttl = float(args[1])
-                tok = self.tokens.issue("ban", {"ip": ip, "ttl": ttl})
+                tok = self.tokens.issue("ban", {"ip": ip, "ttl": ttl, "permanent": permanent})
+                ttl_label = "permanent" if permanent else f"{ttl}s"
                 self.client.send_message(
-                    self.prefix(f"Confirm ban {ip} ttl={ttl}?"),
+                    self.prefix(f"Confirm ban {ip} ({ttl_label})?"),
                     chat_id=chat_id,
                     reply_markup=self._confirm_markup(tok),
                 )
@@ -1119,8 +1122,14 @@ class TelegramBot:
                 return
             action, payload = peeked
             self.client.answer_callback(cq_id, "confirm?")
+            if action == "ban":
+                ttl = payload.get("ttl")
+                ttl_label = "permanent" if payload.get("permanent") else f"{ttl}s"
+                confirmation = f"Confirm ban {payload.get('ip')} ({ttl_label})?"
+            else:
+                confirmation = f"Confirm {action} {json.dumps(payload)[:200]}?"
             self.client.send_message(
-                self.prefix(f"Confirm {action} {json.dumps(payload)[:200]}?"),
+                self.prefix(confirmation),
                 chat_id=chat_id,
                 reply_markup=self._confirm_markup(token, double=double),
             )
@@ -1187,7 +1196,14 @@ class TelegramBot:
 
     def _run_action(self, action: str, payload: dict) -> str:
         if action == "ban":
-            return self.nft.ban_ip(str(payload.get("ip")), ttl_sec=payload.get("ttl"), dry_run=self.dry_run)
+            ban_kwargs = {
+                "ttl_sec": payload.get("ttl"),
+                "dry_run": self.dry_run,
+                "allow_active_ssh": True,
+            }
+            if payload.get("permanent") is True:
+                ban_kwargs["permanent"] = True
+            return self.nft.ban_ip(str(payload.get("ip")), **ban_kwargs)
         if action == "unban":
             return self.nft.unban_ip(str(payload.get("ip")), dry_run=self.dry_run)
         if action == "shield":
@@ -1800,21 +1816,29 @@ class TelegramBot:
         self.client.send_message(self.prefix("building panel (~8s)…"), chat_id=chat_id)
         col = MetricsCollector()
         rows = []
+        timestamps = []
         track = ProcessCpuTracker(maxlen=30, top_k=8)
         track.warm()
         for _ in range(12):
-            rows.append(col.sample())
+            row = col.sample()
+            rows.append(row)
+            try:
+                timestamps.append(float(row.get("timestamp") or time.time()))
+            except (TypeError, ValueError):
+                timestamps.append(time.time())
             track.sample()
             time.sleep(0.4)
         columns = [c for c in col.columns if c != "timestamp"]
         mat = np.array([[float(r.get(c, 0.0)) for c in columns] for r in rows], dtype=np.float32)
-        pm, labels = track.matrix()
+        pm, labels, process_timestamps = track.matrix_snapshot_for_window(None, None)
         png = render_alert_panel(
             metric_window=mat,
             metric_columns=columns,
             proc_matrix=pm,
             proc_labels=labels,
             title=f"[{self.host_id}] live panel",
+            metric_timestamps=timestamps,
+            process_timestamps=process_timestamps,
         )
         if png:
             self.client.send_photo_bytes(png, caption=self.prefix("live metrics + top PID heat")[:900])
@@ -1845,6 +1869,7 @@ class TelegramBot:
                 )
                 columns = infer.columns
                 buf: deque = deque(maxlen=infer.window_size)
+                timestamps: deque[float] = deque(maxlen=infer.window_size)
                 track = ProcessCpuTracker(maxlen=infer.window_size, top_k=8)
                 track.warm()
                 collector = MetricsCollector()
@@ -1853,6 +1878,10 @@ class TelegramBot:
                 def on_sample(row: dict) -> None:
                     track.sample()
                     buf.append({c: float(row.get(c, 0.0)) for c in columns})
+                    try:
+                        timestamps.append(float(row.get("timestamp") or time.time()))
+                    except (TypeError, ValueError):
+                        timestamps.append(time.time())
 
                 daemon.run(duration_sec=float(infer.window_size + 2), on_sample=on_sample)
                 if len(buf) < infer.window_size:
@@ -1867,7 +1896,7 @@ class TelegramBot:
                     mem=col_map.get("mem_percent"),
                     gpu=col_map.get("gpu_util_percent"),
                 )
-                pm, labels = track.matrix()
+                pm, labels, process_timestamps = track.matrix_snapshot_for_window(None, None)
                 png = render_alert_panel(
                     metric_window=matrix,
                     metric_columns=columns,
@@ -1875,6 +1904,8 @@ class TelegramBot:
                     proc_labels=labels,
                     title=f"[{self.host_id}] score",
                     score=pred.score,
+                    metric_timestamps=list(timestamps),
+                    process_timestamps=process_timestamps,
                 )
                 text = (
                     f"score={pred.score:.3f} thr={pred.threshold:.3f} "

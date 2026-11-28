@@ -2,11 +2,14 @@
 //! with a fixed program path and an argument array.
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -32,6 +35,45 @@ const MAX_CHANGES: usize = 64;
 const ACTION_SERVICE: &str = "org.sysspectogram.helper.service";
 const ACTION_BUNDLE: &str = "org.sysspectogram.helper.bundle-install";
 const ACTION_SETTINGS: &str = "org.sysspectogram.helper.settings";
+static BAN_OP_LOCK: Mutex<()> = Mutex::new(());
+const BAN_STATE_LOCK_PATH: &str = "/run/lock/sysspectogram-ban-state.lock";
+
+struct SharedBanStateLock(File);
+
+impl SharedBanStateLock {
+    fn acquire() -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(BAN_STATE_LOCK_PATH)
+            .map_err(|error| format!("open shared ban-state lock: {error}"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("inspect shared ban-state lock: {error}"))?;
+        let mode = metadata.mode() & 0o777;
+        if !metadata.is_file() || metadata.uid() != 0 || mode & 0o007 != 0 || mode & 0o060 != 0o060
+        {
+            return Err("shared ban-state lock has unsafe owner, type, or permissions".to_string());
+        }
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if result != 0 {
+            return Err(format!(
+                "acquire shared ban-state lock: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Self(file))
+    }
+}
+
+impl Drop for SharedBanStateLock {
+    fn drop(&mut self) {
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
 
 pub fn dispatch(op: &str, args: &Value, caller: Caller) -> Value {
     let result = match op {
@@ -66,6 +108,38 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
             "{program} exited {}: {}",
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+fn run_stdin(program: &str, script: &str) -> Result<(), String> {
+    let mut child = Command::new(program)
+        .args(["-f", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{program}: {error}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| format!("{program}: failed to open stdin"))?;
+    if let Err(error) = stdin.write_all(script.as_bytes()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{program} input: {error}"));
+    }
+    drop(stdin);
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{program} exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
 }
@@ -177,7 +251,8 @@ impl Staging {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path = PathBuf::from(STAGING_ROOT).join(format!("{version}-{}-{nonce}", std::process::id()));
+        let path =
+            PathBuf::from(STAGING_ROOT).join(format!("{version}-{}-{nonce}", std::process::id()));
         fs::create_dir(&path).map_err(|e| format!("staging dir: {e}"))?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("staging perms: {e}"))?;
@@ -219,7 +294,8 @@ fn copy_regular(src: &Path, dst: &Path) -> Result<(), String> {
     if meta2.len() > MAX_FILE_BYTES {
         return Err(format!("{} is too large", src.display()));
     }
-    let mut outfile = fs::File::create(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+    let mut outfile =
+        fs::File::create(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
     std::io::copy(&mut infile, &mut outfile).map_err(|e| format!("copy {}: {e}", src.display()))?;
     Ok(())
 }
@@ -233,7 +309,14 @@ fn verify_signature(staging: &Path) -> Result<(), String> {
     let sig = staging.join(MANIFEST_SIG);
     run(
         MINISIGN,
-        &["-Vm", path_str(&manifest)?, "-p", PUBKEY, "-x", path_str(&sig)?],
+        &[
+            "-Vm",
+            path_str(&manifest)?,
+            "-p",
+            PUBKEY,
+            "-x",
+            path_str(&sig)?,
+        ],
     )
 }
 
@@ -278,7 +361,8 @@ fn install_release(staging: &Path, version: &str, names: &[String]) -> Result<()
     all.push(MANIFEST_SIG);
     for name in all {
         let mode = if name == AGENT_NAME { 0o755 } else { 0o644 };
-        fs::copy(staging.join(name), tmp_dir.join(name)).map_err(|e| format!("release copy: {e}"))?;
+        fs::copy(staging.join(name), tmp_dir.join(name))
+            .map_err(|e| format!("release copy: {e}"))?;
         fs::set_permissions(tmp_dir.join(name), fs::Permissions::from_mode(mode))
             .map_err(|e| format!("release perms: {e}"))?;
     }
@@ -349,6 +433,10 @@ enum Kind {
 /// Keys the Control Center may change. Must match configs/schema.yaml.
 const SETTINGS_RULES: &[(&str, Kind)] = &[
     ("agent.enabled", Kind::Bool),
+    ("agent.metrics_history", Kind::Int(1, 300)),
+    ("agent.metrics_shadow", Kind::Bool),
+    ("agent.network_sensor.enabled", Kind::Bool),
+    ("agent.network_sensor.interval_sec", Kind::Int(10, 300)),
     ("agent.mode", Kind::Enum(&["userspace", "ebpf"])),
     ("agent.score_half_life_sec", Kind::Float(1.0, 3600.0)),
     ("agent.spectrogram", Kind::Bool),
@@ -356,13 +444,22 @@ const SETTINGS_RULES: &[(&str, Kind)] = &[
     ("ensemble.host_weight", Kind::Float(0.0, 1.0)),
     ("ensemble.agent_weight", Kind::Float(0.0, 1.0)),
     ("ensemble.risk_threshold", Kind::Float(0.0, 1.0)),
+    ("forensic.enabled", Kind::Bool),
+    ("forensic.max_disk_mb", Kind::Int(1, 10_240)),
+    ("forensic.retention_days", Kind::Int(1, 3650)),
+    ("incident_store.retention_days", Kind::Int(1, 3650)),
+    ("incident_store.max_records", Kind::Int(1, 100_000)),
+    ("incident_store.max_disk_mb", Kind::Int(1, 10_240)),
     ("kirk.allow_ssh_cidrs", Kind::String),
     ("kirk.vmi", Kind::Bool),
     ("kirk.vmi_backend", Kind::Enum(&["mock", "libvmi"])),
     ("kirk.vmi_trust", Kind::Enum(&["lab", "out-of-band"])),
     ("kirk.vmi_confirm", Kind::Int(1, 10)),
     ("monitor.interval_sec", Kind::Int(1, 3600)),
-    ("response.mode", Kind::Enum(&["observe", "shield", "aggressive", "isolate"])),
+    (
+        "response.mode",
+        Kind::Enum(&["observe", "shield", "aggressive", "isolate"]),
+    ),
     ("response.never_ban_cidrs", Kind::String),
     ("telegram.enabled", Kind::Bool),
     ("telegram.require_console_unlock", Kind::Bool),
@@ -381,7 +478,9 @@ pub fn validate_change(key: &str, value: &Value) -> Result<(), String> {
     match (kind, value) {
         (Kind::Bool, Value::Bool(_)) => Ok(()),
         (Kind::Int(lo, hi), Value::Number(n)) => {
-            let v = n.as_i64().ok_or_else(|| format!("{key}: expected an integer"))?;
+            let v = n
+                .as_i64()
+                .ok_or_else(|| format!("{key}: expected an integer"))?;
             if v >= lo && v <= hi {
                 Ok(())
             } else {
@@ -389,7 +488,9 @@ pub fn validate_change(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         (Kind::Float(lo, hi), Value::Number(n)) => {
-            let v = n.as_f64().ok_or_else(|| format!("{key}: expected a number"))?;
+            let v = n
+                .as_f64()
+                .ok_or_else(|| format!("{key}: expected a number"))?;
             if v >= lo && v <= hi {
                 Ok(())
             } else {
@@ -495,9 +596,7 @@ fn validate_never_ban_cidr(raw: &str) -> Result<(), String> {
     };
     let prefix: u8 = match prefix_opt {
         None => host_pref,
-        Some(p) => p
-            .parse()
-            .map_err(|_| format!("bad prefix in {token}"))?,
+        Some(p) => p.parse().map_err(|_| format!("bad prefix in {token}"))?,
     };
     if prefix > host_pref {
         return Err("invalid_ip".into());
@@ -549,9 +648,7 @@ fn validate_allow_ssh_cidr(raw: &str) -> Result<(), String> {
     };
     let prefix: u8 = match prefix_opt {
         None => host_pref,
-        Some(p) => p
-            .parse()
-            .map_err(|_| format!("bad prefix in {token}"))?,
+        Some(p) => p.parse().map_err(|_| format!("bad prefix in {token}"))?,
     };
     if prefix > host_pref {
         return Err("invalid_ip".into());
@@ -712,15 +809,25 @@ fn uid_in_group(uid: u32, group_name: &str) -> Result<bool, String> {
         }
         let mut groups: Vec<libc::gid_t> = vec![0; 64];
         let mut ngroups: libc::c_int = groups.len() as libc::c_int;
-        let rc = libc::getgrouplist((*pw).pw_name, (*pw).pw_gid, groups.as_mut_ptr(), &mut ngroups);
+        let rc = libc::getgrouplist(
+            (*pw).pw_name,
+            (*pw).pw_gid,
+            groups.as_mut_ptr(),
+            &mut ngroups,
+        );
         if rc < 0 {
             groups.resize(ngroups as usize, 0);
-            let rc2 = libc::getgrouplist((*pw).pw_name, (*pw).pw_gid, groups.as_mut_ptr(), &mut ngroups);
+            let rc2 = libc::getgrouplist(
+                (*pw).pw_name,
+                (*pw).pw_gid,
+                groups.as_mut_ptr(),
+                &mut ngroups,
+            );
             if rc2 < 0 {
                 return Err("getgrouplist failed".into());
             }
         }
-        Ok(groups[..ngroups as usize].iter().any(|g| *g == gid))
+        Ok(groups[..ngroups as usize].contains(&gid))
     }
 }
 
@@ -734,6 +841,7 @@ fn is_ula(v6: std::net::Ipv6Addr) -> bool {
 }
 
 /// Single-host IP only; reject CIDR, specials, junk (mirrors Python parse_ban_ip).
+#[cfg(test)]
 pub fn parse_helper_ban_ip(raw: &str) -> Result<std::net::IpAddr, String> {
     parse_helper_ban_ip_opt(raw, false)
 }
@@ -747,8 +855,25 @@ pub fn parse_helper_ban_ip_opt(raw: &str, allow_private: bool) -> Result<std::ne
     if token.bytes().any(|b| {
         matches!(
             b,
-            b';' | b'|' | b'&' | b'`' | b'$' | b'(' | b')' | b'{' | b'}' | b'[' | b']'
-                | b'<' | b'>' | b'\\' | b'"' | b'\'' | b' ' | b'\t' | b'\n' | b'\r'
+            b';' | b'|'
+                | b'&'
+                | b'`'
+                | b'$'
+                | b'('
+                | b')'
+                | b'{'
+                | b'}'
+                | b'['
+                | b']'
+                | b'<'
+                | b'>'
+                | b'\\'
+                | b'"'
+                | b'\''
+                | b' '
+                | b'\t'
+                | b'\n'
+                | b'\r'
         )
     }) {
         return Err(format!("invalid ban ip: {token:?}"));
@@ -792,11 +917,10 @@ pub enum HelperBanTarget {
     V6Prefix(String),
 }
 
-pub fn parse_helper_ban_target(raw: &str) -> Result<HelperBanTarget, String> {
-    parse_helper_ban_target_opt(raw, false)
-}
-
-pub fn parse_helper_ban_target_opt(raw: &str, allow_private: bool) -> Result<HelperBanTarget, String> {
+pub fn parse_helper_ban_target_opt(
+    raw: &str,
+    allow_private: bool,
+) -> Result<HelperBanTarget, String> {
     let token = raw.trim();
     if token.is_empty() {
         return Err(format!("invalid ban target: {token:?}"));
@@ -814,8 +938,25 @@ fn parse_helper_v6_prefix(token: &str, allow_private: bool) -> Result<String, St
     if token.bytes().any(|b| {
         matches!(
             b,
-            b';' | b'|' | b'&' | b'`' | b'$' | b'(' | b')' | b'{' | b'}' | b'[' | b']'
-                | b'<' | b'>' | b'\\' | b'"' | b'\'' | b' ' | b'\t' | b'\n' | b'\r'
+            b';' | b'|'
+                | b'&'
+                | b'`'
+                | b'$'
+                | b'('
+                | b')'
+                | b'{'
+                | b'}'
+                | b'['
+                | b']'
+                | b'<'
+                | b'>'
+                | b'\\'
+                | b'"'
+                | b'\''
+                | b' '
+                | b'\t'
+                | b'\n'
+                | b'\r'
         )
     }) {
         return Err(format!("invalid ban target: {token:?}"));
@@ -837,7 +978,7 @@ fn parse_helper_v6_prefix(token: &str, allow_private: bool) -> Result<String, St
     let prefix: u8 = bits_s
         .parse()
         .map_err(|_| format!("invalid ban target: {token:?}"))?;
-    if prefix < 48 || prefix > 128 {
+    if !(48..=128).contains(&prefix) {
         return Err(format!("IPv6 ban prefix must be /48../128: {token:?}"));
     }
     if !allow_private && is_ula(addr) {
@@ -884,12 +1025,8 @@ fn parse_v6_prefix_pair(token: &str) -> Result<(std::net::Ipv6Addr, u8), String>
     let (addr_s, bits_s) = token
         .split_once('/')
         .ok_or_else(|| format!("bad prefix {token}"))?;
-    let addr: std::net::Ipv6Addr = addr_s
-        .parse()
-        .map_err(|_| format!("bad prefix {token}"))?;
-    let bits: u8 = bits_s
-        .parse()
-        .map_err(|_| format!("bad prefix {token}"))?;
+    let addr: std::net::Ipv6Addr = addr_s.parse().map_err(|_| format!("bad prefix {token}"))?;
+    let bits: u8 = bits_s.parse().map_err(|_| format!("bad prefix {token}"))?;
     Ok((addr, bits))
 }
 
@@ -910,13 +1047,18 @@ fn set_for_target(target: &HelperBanTarget) -> &'static str {
 fn ip_in_never_ban_target(target: &HelperBanTarget, cidrs: &[String]) -> bool {
     match target {
         HelperBanTarget::Host(addr) => ip_in_never_ban(*addr, cidrs),
-        HelperBanTarget::V6Prefix(cidr) => cidrs.iter().any(|item| ipv6_prefixes_overlap(cidr, item)),
+        HelperBanTarget::V6Prefix(cidr) => {
+            cidrs.iter().any(|item| ipv6_prefixes_overlap(cidr, item))
+        }
     }
 }
 
 fn helper_host_addrs() -> Vec<std::net::IpAddr> {
     let mut out = Vec::new();
-    let Ok(proc) = Command::new("ip").args(["-j", "addr", "show", "up"]).output() else {
+    let Ok(proc) = Command::new("ip")
+        .args(["-j", "addr", "show", "up"])
+        .output()
+    else {
         return out;
     };
     let Ok(v) = serde_json::from_slice::<Value>(&proc.stdout) else {
@@ -1091,17 +1233,19 @@ fn helper_gateway_addrs() -> Vec<std::net::IpAddr> {
 fn helper_protected_reason(addr: std::net::IpAddr) -> Option<&'static str> {
     for cidr in telegram_protect_cidrs() {
         if let Some((base, bits)) = cidr.split_once('/') {
-            if let (Ok(base_ip), Ok(prefix)) = (base.parse::<std::net::IpAddr>(), bits.parse::<u8>()) {
+            if let (Ok(base_ip), Ok(prefix)) =
+                (base.parse::<std::net::IpAddr>(), bits.parse::<u8>())
+            {
                 if ip_prefix_contains(base_ip, prefix, addr) {
                     return Some("telegram/egress");
                 }
             }
         }
     }
-    if helper_resolver_addrs().iter().any(|a| *a == addr) {
+    if helper_resolver_addrs().contains(&addr) {
         return Some("resolver");
     }
-    if helper_gateway_addrs().iter().any(|a| *a == addr) {
+    if helper_gateway_addrs().contains(&addr) {
         return Some("default gateway");
     }
     None
@@ -1119,24 +1263,28 @@ fn clamp_ttl(raw: Option<u64>) -> Result<u64, String> {
 }
 
 /// Parse ``ttl_sec`` from JSON: missing → default; reject floats / negatives / non-numbers.
-pub fn parse_ban_ttl(args: &Value) -> Result<u64, String> {
+pub fn parse_ban_ttl(args: &Value) -> Result<Option<u64>, String> {
+    if args.get("permanent") == Some(&Value::Bool(true)) {
+        return Ok(None);
+    }
     match args.get("ttl_sec") {
-        None | Some(Value::Null) => clamp_ttl(None),
+        None => clamp_ttl(Some(3600)).map(Some),
+        Some(Value::Null) => clamp_ttl(Some(3600)).map(Some),
         Some(Value::Number(n)) => {
             if let Some(u) = n.as_u64() {
-                return clamp_ttl(Some(u));
+                return clamp_ttl(Some(u)).map(Some);
             }
             if let Some(i) = n.as_i64() {
                 if i < 0 {
                     return Err("ttl_sec must be a positive integer".into());
                 }
-                return clamp_ttl(Some(i as u64));
+                return clamp_ttl(Some(i as u64)).map(Some);
             }
             if let Some(f) = n.as_f64() {
                 if !f.is_finite() || f.fract() != 0.0 || f <= 0.0 {
                     return Err(format!("ttl_sec must be a positive integer, got {f}"));
                 }
-                return clamp_ttl(Some(f as u64));
+                return clamp_ttl(Some(f as u64)).map(Some);
             }
             Err("ttl_sec must be a positive integer".into())
         }
@@ -1255,7 +1403,7 @@ fn ensure_nft_table() -> Result<(), String> {
 fn load_never_ban_cidrs() -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(text) = fs::read_to_string(NEVER_BAN_FILE) {
-        for part in text.split(|c: char| c == ',' || c == '\n' || c == ' ') {
+        for part in text.split([',', '\n', ' ']) {
             let t = part.trim();
             if !t.is_empty() && !t.starts_with('#') {
                 out.push(t.to_string());
@@ -1266,7 +1414,7 @@ fn load_never_ban_cidrs() -> Vec<String> {
         if let Some(v) = overlay.get("response.never_ban_cidrs") {
             match v {
                 Value::String(s) => {
-                    for part in s.split(|c: char| c == ',' || c == ' ') {
+                    for part in s.split([',', ' ']) {
                         let t = part.trim();
                         if !t.is_empty() {
                             out.push(t.to_string());
@@ -1398,12 +1546,221 @@ fn count_set_elements(set_name: &str) -> Result<usize, String> {
     Ok(n)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NftBanElementState {
+    ExactTimed,
+    ExactPermanent,
+    OverlapTimed,
+    OverlapPermanent,
+}
+
+fn parse_nft_element_timeout(value: &Value, ip: &str) -> Option<NftBanElementState> {
+    fn prefix_relation(address: &str, length: u8, target: &str) -> Option<bool> {
+        let Ok(network) = address.parse::<std::net::IpAddr>() else {
+            return None;
+        };
+        let (target_address, target_length) = if let Some((address, bits)) = target.split_once('/')
+        {
+            let (Ok(address), Ok(bits)) = (address.parse::<std::net::IpAddr>(), bits.parse::<u8>())
+            else {
+                return None;
+            };
+            (address, bits)
+        } else if let Ok(address) = target.parse::<std::net::IpAddr>() {
+            let bits = if address.is_ipv4() { 32 } else { 128 };
+            (address, bits)
+        } else {
+            return None;
+        };
+        if network.is_ipv4() != target_address.is_ipv4()
+            || length > if network.is_ipv4() { 32 } else { 128 }
+            || target_length > if target_address.is_ipv4() { 32 } else { 128 }
+        {
+            return None;
+        }
+        let target_inside_element =
+            length <= target_length && ip_prefix_contains(network, length, target_address);
+        let element_inside_target =
+            target_length <= length && ip_prefix_contains(target_address, target_length, network);
+        if !target_inside_element && !element_inside_target {
+            return None;
+        }
+        Some(length == target_length && target_inside_element)
+    }
+
+    fn value_relation(value: &Value, target: &str) -> Option<bool> {
+        match value {
+            Value::String(raw) => {
+                if let Some((address, bits)) = raw.split_once('/') {
+                    return bits
+                        .parse::<u8>()
+                        .ok()
+                        .and_then(|length| prefix_relation(address, length, target));
+                }
+                let raw_address = raw.parse::<std::net::IpAddr>().ok()?;
+                let (target_address, target_length) =
+                    if let Some((address, bits)) = target.split_once('/') {
+                        (
+                            address.parse::<std::net::IpAddr>().ok()?,
+                            bits.parse::<u8>().ok()?,
+                        )
+                    } else {
+                        let address = target.parse::<std::net::IpAddr>().ok()?;
+                        (address, if address.is_ipv4() { 32 } else { 128 })
+                    };
+                if raw_address.is_ipv4() != target_address.is_ipv4() {
+                    return None;
+                }
+                let raw_length = if raw_address.is_ipv4() { 32 } else { 128 };
+                if raw_address == target_address && raw_length == target_length {
+                    Some(true)
+                } else if target_length < raw_length
+                    && ip_prefix_contains(target_address, target_length, raw_address)
+                {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Value::Object(map) => {
+                if let Some(value) = map.get("val") {
+                    return value_relation(value, target);
+                }
+                if let Some(prefix) = map.get("prefix").and_then(Value::as_object) {
+                    if let (Some(address), Some(length)) = (
+                        prefix.get("addr").and_then(Value::as_str),
+                        prefix.get("len").and_then(Value::as_u64),
+                    ) {
+                        return u8::try_from(length)
+                            .ok()
+                            .and_then(|length| prefix_relation(address, length, target));
+                    }
+                }
+                if let (Some(address), Some(length)) = (
+                    map.get("addr").and_then(Value::as_str),
+                    map.get("len").and_then(Value::as_u64),
+                ) {
+                    return u8::try_from(length)
+                        .ok()
+                        .and_then(|length| prefix_relation(address, length, target));
+                }
+                None
+            }
+            Value::Array(rows) => {
+                let relations = rows.iter().filter_map(|row| value_relation(row, target));
+                let mut overlap = false;
+                for exact in relations {
+                    if exact {
+                        return Some(true);
+                    }
+                    overlap = true;
+                }
+                overlap.then_some(false)
+            }
+            _ => None,
+        }
+    }
+
+    fn element_state(value: &Value, target: &str) -> Option<NftBanElementState> {
+        match value {
+            Value::Object(map) => {
+                if let Some(elem) = map.get("elem") {
+                    return element_state(elem, target);
+                }
+                let candidate = map.get("val").unwrap_or(value);
+                if let Some(exact) = value_relation(candidate, target) {
+                    let timed = map.contains_key("timeout") || map.contains_key("expires");
+                    return Some(match (exact, timed) {
+                        (true, true) => NftBanElementState::ExactTimed,
+                        (true, false) => NftBanElementState::ExactPermanent,
+                        (false, true) => NftBanElementState::OverlapTimed,
+                        (false, false) => NftBanElementState::OverlapPermanent,
+                    });
+                }
+                map.values().find_map(|child| element_state(child, target))
+            }
+            Value::Array(rows) => {
+                let mut overlap = None;
+                for row in rows {
+                    if let Some(state) = element_state(row, target) {
+                        if matches!(
+                            state,
+                            NftBanElementState::ExactTimed | NftBanElementState::ExactPermanent
+                        ) {
+                            return Some(state);
+                        }
+                        overlap = Some(state);
+                    }
+                }
+                overlap
+            }
+            Value::String(_) if value_relation(value, target) == Some(true) => {
+                Some(NftBanElementState::ExactPermanent)
+            }
+            Value::String(_) if value_relation(value, target) == Some(false) => {
+                Some(NftBanElementState::OverlapPermanent)
+            }
+            _ => None,
+        }
+    }
+
+    fn visit(node: &Value, ip: &str) -> Option<NftBanElementState> {
+        match node {
+            Value::Object(map) => {
+                if let Some(elem) = map.get("elem") {
+                    if let Some(state) = element_state(elem, ip) {
+                        return Some(state);
+                    }
+                }
+                map.values().find_map(|child| visit(child, ip))
+            }
+            Value::Array(rows) => rows.iter().find_map(|child| visit(child, ip)),
+            _ => None,
+        }
+    }
+    visit(value, ip)
+}
+
+fn nft_element_timeout_state(
+    set_name: &str,
+    ip: &str,
+) -> Result<Option<NftBanElementState>, String> {
+    let output = Command::new(nft_bin())
+        .args(["-j", "list", "set", "inet", "sysspectogram", set_name])
+        .output()
+        .map_err(|error| format!("nft list set: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "nft list set {} failed: {}",
+            set_name,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("nft list set {} returned invalid JSON: {error}", set_name))?;
+    Ok(parse_nft_element_timeout(&value, ip))
+}
+
+fn nft_ban_script(set_name: &str, ip: &str, ttl_sec: Option<u64>, refresh: bool) -> String {
+    let add = if let Some(ttl) = ttl_sec {
+        format!("add element inet sysspectogram {set_name} {{ {ip} timeout {ttl}s }}")
+    } else {
+        format!("add element inet sysspectogram {set_name} {{ {ip} }}")
+    };
+    if refresh {
+        format!("delete element inet sysspectogram {set_name} {{ {ip} }}\n{add}\n")
+    } else {
+        format!("{add}\n")
+    }
+}
+
 fn ban_add(args: &Value, caller: Caller) -> Result<Value, String> {
+    let _ban_lock = BAN_OP_LOCK
+        .lock()
+        .map_err(|_| "ban operation lock poisoned".to_string())?;
+    let _shared_ban_lock = SharedBanStateLock::acquire()?;
     authorize_ban_group(caller)?;
-    let ip_raw = args
-        .get("ip")
-        .and_then(Value::as_str)
-        .ok_or("missing ip")?;
+    let ip_raw = args.get("ip").and_then(Value::as_str).ok_or("missing ip")?;
     let allow_private = load_allow_private_bans();
     let target = parse_helper_ban_target_opt(ip_raw, allow_private)?;
     let ttl = parse_ban_ttl(args)?;
@@ -1426,56 +1783,63 @@ fn ban_add(args: &Value, caller: Caller) -> Result<Value, String> {
     }
     ensure_nft_table()?;
     let set_name = set_for_target(&target);
+    let ip_s = target_nft_key(&target);
+    let nft = nft_bin();
+    let live_state = nft_element_timeout_state(set_name, &ip_s)?;
+    if matches!(
+        live_state,
+        Some(NftBanElementState::OverlapTimed | NftBanElementState::OverlapPermanent)
+    ) {
+        return Err(
+            "ban target overlaps an existing nft prefix; remove or target the prefix explicitly"
+                .into(),
+        );
+    }
+    if live_state == Some(NftBanElementState::ExactPermanent) {
+        // Keep a permanent member unchanged for both automatic and manual repeats.
+        return Ok(json!({
+            "ip": ip_s,
+            "ttl_sec": null,
+            "permanent": true,
+            "set": set_name,
+            "backend": "nft"
+        }));
+    }
     let n = count_set_elements(set_name)?;
-    if n >= MAX_BAN_ELEMENTS {
+    if live_state.is_none() && n >= MAX_BAN_ELEMENTS {
         return Err(format!("ban set full ({MAX_BAN_ELEMENTS})"));
     }
-    let ip_s = target_nft_key(&target);
-    let ttl_s = format!("{ttl}s");
-    let nft = nft_bin();
-    // delete+add for refresh timeout
-    let _ = run(
-        nft,
-        &[
-            "delete",
-            "element",
-            "inet",
-            "sysspectogram",
-            set_name,
-            "{",
-            &ip_s,
-            "}",
-        ],
+    let script = nft_ban_script(
+        set_name,
+        &ip_s,
+        ttl,
+        live_state == Some(NftBanElementState::ExactTimed),
     );
-    run(
-        nft,
-        &[
-            "add",
-            "element",
-            "inet",
-            "sysspectogram",
-            set_name,
-            "{",
-            &ip_s,
-            "timeout",
-            &ttl_s,
-            "}",
-        ],
-    )?;
+    run_stdin(nft, &script)?;
     eprintln!(
         "sysspectogram-helper ban.add uid={} ip={} ttl={} reason={}",
-        caller.uid, ip_s, ttl, reason
+        caller.uid,
+        ip_s,
+        ttl.map_or_else(|| "permanent".to_string(), |v| v.to_string()),
+        reason
     );
-    Ok(json!({"ip": ip_s, "ttl_sec": ttl, "set": set_name, "backend": "nft"}))
+    Ok(json!({
+        "ip": ip_s,
+        "ttl_sec": ttl,
+        "permanent": ttl.is_none(),
+        "set": set_name,
+        "backend": "nft"
+    }))
 }
 
 fn ban_del(args: &Value, caller: Caller) -> Result<Value, String> {
+    let _ban_lock = BAN_OP_LOCK
+        .lock()
+        .map_err(|_| "ban operation lock poisoned".to_string())?;
+    let _shared_ban_lock = SharedBanStateLock::acquire()?;
     authorize_ban_group(caller)?;
-    let ip_raw = args
-        .get("ip")
-        .and_then(Value::as_str)
-        .ok_or("missing ip")?;
-    let target = parse_helper_ban_target(ip_raw)?;
+    let ip_raw = args.get("ip").and_then(Value::as_str).ok_or("missing ip")?;
+    let target = parse_helper_ban_target_opt(ip_raw, true)?;
     let ip_s = target_nft_key(&target);
     let set_name = set_for_target(&target);
     let nft = nft_bin();
@@ -1537,9 +1901,15 @@ fn ban_list(caller: Caller) -> Result<Value, String> {
             .args(["list", "set", "inet", "sysspectogram", set_name])
             .output()
             .map_err(|e| format!("nft list: {e}"))?;
-        listings.push((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()));
+        listings.push((
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ));
     }
-    let borrowed: Vec<(bool, &str)> = listings.iter().map(|(ok, text)| (*ok, text.as_str())).collect();
+    let borrowed: Vec<(bool, &str)> = listings
+        .iter()
+        .map(|(ok, text)| (*ok, text.as_str()))
+        .collect();
     let ips = collect_ban_ips(&borrowed)?;
     Ok(json!({"ips": ips}))
 }
@@ -1694,7 +2064,10 @@ mod tests {
         let good = format!("{h}  sysspectogram-agent\n");
         assert_eq!(parse_manifest(&good).unwrap().len(), 1);
         assert!(parse_manifest(&format!("{h}  other\n")).is_err());
-        assert!(parse_manifest(&format!("{h}  sysspectogram-agent\n{h}  sysspectogram-agent\n")).is_err());
+        assert!(parse_manifest(&format!(
+            "{h}  sysspectogram-agent\n{h}  sysspectogram-agent\n"
+        ))
+        .is_err());
         assert!(parse_manifest(&format!("{h}  ../sysspectogram-agent\n")).is_err());
         assert!(parse_manifest("zz  sysspectogram-agent\n").is_err());
     }
@@ -1718,6 +2091,8 @@ mod tests {
         assert!(parse_helper_ban_ip_opt("10.0.0.2", true).is_ok());
         assert!(parse_helper_ban_ip_opt("fc00::1", true).is_ok());
         assert!(parse_helper_ban_ip_opt("10.0.0.2", false).is_err());
+        assert!(parse_helper_ban_target_opt("10.0.0.2", true).is_ok());
+        assert!(parse_helper_ban_target_opt("fc00::1", true).is_ok());
         let tg: std::net::IpAddr = "149.154.167.220".parse().unwrap();
         assert_eq!(helper_protected_reason(tg), Some("telegram/egress"));
         let ns = nameservers_from_resolv("nameserver 192.0.2.53\nnameserver 127.0.0.53\n");
@@ -1734,27 +2109,97 @@ mod tests {
 
     #[test]
     fn helper_ban_target_prefix_rules() {
-        assert!(parse_helper_ban_target("2001:db8:1::/64").is_ok());
-        assert!(parse_helper_ban_target("2001:db8::1").is_ok());
-        assert!(parse_helper_ban_target("203.0.113.0/24").is_err());
-        assert!(parse_helper_ban_target("2001:db8::/32").is_err());
-        assert!(parse_helper_ban_target("2001:db8::1/47").is_err());
+        assert!(parse_helper_ban_target_opt("2001:db8:1::/64", false).is_ok());
+        assert!(parse_helper_ban_target_opt("2001:db8::1", false).is_ok());
+        assert!(parse_helper_ban_target_opt("203.0.113.0/24", false).is_err());
+        assert!(parse_helper_ban_target_opt("2001:db8::/32", false).is_err());
+        assert!(parse_helper_ban_target_opt("2001:db8::1/47", false).is_err());
         let tg = HelperBanTarget::V6Prefix("2001:b28:f23d::/48".into());
-        assert_eq!(
-            helper_protected_reason_target(&tg),
-            Some("telegram/egress")
-        );
+        assert_eq!(helper_protected_reason_target(&tg), Some("telegram/egress"));
         let nb = HelperBanTarget::V6Prefix("2001:db8:1::/64".into());
         assert!(ip_in_never_ban_target(&nb, &["2001:db8::/32".into()]));
     }
 
     #[test]
-    fn helper_ban_ttl_rejects_float_and_negative() {
+    fn helper_ban_ttl_null_defaults_finite_and_permanent_is_explicit() {
         assert!(parse_ban_ttl(&json!({})).is_ok());
         assert!(parse_ban_ttl(&json!({"ttl_sec": 120})).is_ok());
+        assert_eq!(
+            parse_ban_ttl(&json!({"ttl_sec": null})).unwrap(),
+            Some(3600)
+        );
+        assert_eq!(parse_ban_ttl(&json!({"permanent": true})).unwrap(), None);
         assert!(parse_ban_ttl(&json!({"ttl_sec": -1})).is_err());
         assert!(parse_ban_ttl(&json!({"ttl_sec": 120.5})).is_err());
         assert!(parse_ban_ttl(&json!({"ttl_sec": "3600"})).is_err());
+    }
+
+    #[test]
+    fn nft_ban_state_parser_distinguishes_timed_permanent_and_absent() {
+        let timed = json!([{"set":{"elem":[{"elem":{"val":"203.0.113.7","timeout":60000}}]}}]);
+        let permanent = json!([{"set":{"elem":[{"elem":{"val":"203.0.113.7"}}]}}]);
+        assert_eq!(
+            parse_nft_element_timeout(&timed, "203.0.113.7"),
+            Some(NftBanElementState::ExactTimed)
+        );
+        assert_eq!(
+            parse_nft_element_timeout(&permanent, "203.0.113.7"),
+            Some(NftBanElementState::ExactPermanent)
+        );
+        assert_eq!(parse_nft_element_timeout(&timed, "203.0.113.8"), None);
+    }
+
+    #[test]
+    fn nft_ban_state_parser_reads_bare_members_and_prefix_elements() {
+        let bare = json!([{"set":{"elem":["203.0.113.7"]}}]);
+        let timed_prefix = json!([{"set":{"elem":[{
+            "prefix":{"addr":"2001:db8:1::","len":64},
+            "timeout":60000
+        }]}}]);
+        let permanent_prefix = json!([{"set":{"elem":[{
+            "prefix":{"addr":"2001:db8:1::","len":64}
+        }]}}]);
+
+        assert_eq!(
+            parse_nft_element_timeout(&bare, "203.0.113.7"),
+            Some(NftBanElementState::ExactPermanent)
+        );
+        assert_eq!(
+            parse_nft_element_timeout(&timed_prefix, "2001:db8:1::/64"),
+            Some(NftBanElementState::ExactTimed)
+        );
+        assert_eq!(
+            parse_nft_element_timeout(&permanent_prefix, "2001:db8:1::/64"),
+            Some(NftBanElementState::ExactPermanent)
+        );
+        assert_eq!(
+            parse_nft_element_timeout(&timed_prefix, "2001:db8:1::1"),
+            Some(NftBanElementState::OverlapTimed)
+        );
+        let overlap_then_exact = json!([{"set":{"elem":[
+            {"prefix":{"addr":"2001:db8:1::","len":64},"timeout":60000},
+            "2001:db8:1::1"
+        ]}}]);
+        assert_eq!(
+            parse_nft_element_timeout(&overlap_then_exact, "2001:db8:1::1"),
+            Some(NftBanElementState::ExactPermanent)
+        );
+    }
+
+    #[test]
+    fn helper_refresh_and_promotion_use_one_nft_batch() {
+        assert_eq!(
+            nft_ban_script("ban6", "2001:db8:1::/64", None, true),
+            "delete element inet sysspectogram ban6 { 2001:db8:1::/64 }\nadd element inet sysspectogram ban6 { 2001:db8:1::/64 }\n"
+        );
+        assert_eq!(
+            nft_ban_script("ban6", "2001:db8:1::/64", Some(60), true),
+            "delete element inet sysspectogram ban6 { 2001:db8:1::/64 }\nadd element inet sysspectogram ban6 { 2001:db8:1::/64 timeout 60s }\n"
+        );
+        assert_eq!(
+            nft_ban_script("ban4", "203.0.113.7", Some(3600), false),
+            "add element inet sysspectogram ban4 { 203.0.113.7 timeout 3600s }\n"
+        );
     }
 
     #[test]
@@ -1797,6 +2242,18 @@ mod tests {
         assert!(validate_change("monitor.interval_sec", &json!(0)).is_err());
         assert!(validate_change("ensemble.risk_threshold", &json!(0.7)).is_ok());
         assert!(validate_change("ensemble.risk_threshold", &json!(1.5)).is_err());
+        assert!(validate_change("forensic.enabled", &json!(false)).is_ok());
+        assert!(validate_change("forensic.enabled", &json!("true")).is_err());
+        assert!(validate_change("forensic.retention_days", &json!(7)).is_ok());
+        assert!(validate_change("forensic.retention_days", &json!(0)).is_err());
+        assert!(validate_change("forensic.max_disk_mb", &json!(256)).is_ok());
+        assert!(validate_change("forensic.max_disk_mb", &json!(10_241)).is_err());
+        assert!(validate_change("incident_store.retention_days", &json!(365)).is_ok());
+        assert!(validate_change("incident_store.retention_days", &json!(3651)).is_err());
+        assert!(validate_change("incident_store.max_records", &json!(10_000)).is_ok());
+        assert!(validate_change("incident_store.max_records", &json!(100_001)).is_err());
+        assert!(validate_change("incident_store.max_disk_mb", &json!(256)).is_ok());
+        assert!(validate_change("incident_store.max_disk_mb", &json!(10_241)).is_err());
         assert!(validate_change("ssh.PermitRootLogin", &json!("yes")).is_err());
     }
 }

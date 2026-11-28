@@ -2,7 +2,7 @@
 
 Short notes for training, promotion, optional agent scoring, and how host ML sits next to **guard-core**. Full offline metrics: [EVAL.md](EVAL.md).
 
-## Runtime (1.5.0)
+## Runtime (1.6.0)
 
 - Default **`runtime.prefer: onnx`** in `configs/default.yaml`. No torch on the guard hot path.
 - Without `cnn.onnx` / a usable artifacts dir the host loop stays **metrics-only** (perimeter + agent fuse) — it does **not** hard-fail or skip timeseries.

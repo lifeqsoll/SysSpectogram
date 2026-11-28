@@ -1,6 +1,6 @@
 # Control Center
 
-Desktop application for SysSpectogram (**1.5.x**), in `control-center/`. Built with Tauri 2 (Rust core) and Svelte 5 + TypeScript (UI). The UI runs as the normal user. Privileged actions go through `sysspectogram-helper` (in `helper/`). Product context: [RELEASE_v1.5.0.md](RELEASE_v1.5.0.md); privilege split: [adr/0004-privilege-helper-split.md](adr/0004-privilege-helper-split.md). Historical 1.0 write-up: [PRODUCT_v1.0.md](PRODUCT_v1.0.md).
+Desktop application for SysSpectogram (**1.6.x**), in `control-center/`. Built with Tauri 2 (Rust core) and Svelte 5 + TypeScript (UI). The UI runs as the normal user. Privileged actions go through `sysspectogram-helper` (in `helper/`). Product context: [RELEASE_v1.6.0.md](RELEASE_v1.6.0.md); privilege split: [adr/0004-privilege-helper-split.md](adr/0004-privilege-helper-split.md). Historical 1.0 write-up: [PRODUCT_v1.0.md](PRODUCT_v1.0.md).
 
 ## Boundaries
 

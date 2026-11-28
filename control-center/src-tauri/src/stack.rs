@@ -185,9 +185,8 @@ impl Stack {
             return step(true, format!("guard already running (pid {pid})"));
         }
         let log_path = root.join("state").join("guard-app.log");
-        let log_open = fs::create_dir_all(root.join("state")).and_then(|_| {
-            OpenOptions::new().create(true).append(true).open(&log_path)
-        });
+        let log_open = fs::create_dir_all(root.join("state"))
+            .and_then(|_| OpenOptions::new().create(true).append(true).open(&log_path));
         let log = match log_open {
             Ok(f) => f,
             Err(e) => return step(false, format!("cannot open {}: {e}", log_path.display())),
@@ -242,9 +241,7 @@ impl Stack {
                             .join("\n");
                         return step(
                             false,
-                            format!(
-                                "guard exited immediately ({status}). Last log lines:\n{tail}"
-                            ),
+                            format!("guard exited immediately ({status}). Last log lines:\n{tail}"),
                         );
                     }
                     Ok(None) => {}

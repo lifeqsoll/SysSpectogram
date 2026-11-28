@@ -120,8 +120,8 @@ fn witnessed(text: &str) -> bool {
     text.lines().any(|line| {
         let rule = line.contains("\"rule_id\":\"agent_kirk_agent_kill_attempt\"")
             || line.contains("\"rule_id\":\"agent_respawned\"");
-        let sev = line.contains("\"severity\":\"critical\"")
-            || line.contains("\"severity\":\"high\"");
+        let sev =
+            line.contains("\"severity\":\"critical\"") || line.contains("\"severity\":\"high\"");
         rule && sev
     })
 }

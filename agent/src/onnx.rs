@@ -58,9 +58,8 @@ pub fn verify_sidecar_sha256(model: &Path) -> Result<(), String> {
     if !model.is_file() {
         return Err(format!("onnx model missing: {}", model.display()));
     }
-    let sidecar = sidecar_path(model).ok_or_else(|| {
-        format!("onnx sha256 sidecar missing for {}", model.display())
-    })?;
+    let sidecar = sidecar_path(model)
+        .ok_or_else(|| format!("onnx sha256 sidecar missing for {}", model.display()))?;
     let text = fs::read_to_string(&sidecar).map_err(|err| format!("onnx sidecar: {err}"))?;
     let expect = text
         .split_whitespace()
@@ -69,7 +68,10 @@ pub fn verify_sidecar_sha256(model: &Path) -> Result<(), String> {
         .trim()
         .to_ascii_lowercase();
     if expect.len() != 64 || !expect.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("onnx sidecar is not a sha256 hex digest: {}", sidecar.display()));
+        return Err(format!(
+            "onnx sidecar is not a sha256 hex digest: {}",
+            sidecar.display()
+        ));
     }
     let bytes = fs::read(model).map_err(|err| format!("onnx model read: {err}"))?;
     let got = hex_encode(&Sha256::digest(&bytes));
@@ -198,7 +200,11 @@ mod tests {
         let path = scratch("ok");
         fs::write(&path, b"model-bytes").unwrap();
         let digest = hex_encode(&Sha256::digest(b"model-bytes"));
-        fs::write(format!("{}.sha256", path.display()), format!("{digest}  model\n")).unwrap();
+        fs::write(
+            format!("{}.sha256", path.display()),
+            format!("{digest}  model\n"),
+        )
+        .unwrap();
         assert!(verify_sidecar_sha256(&path).is_ok());
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(format!("{}.sha256", path.display()));
@@ -209,7 +215,11 @@ mod tests {
         let path = scratch("bad");
         fs::write(&path, b"model-bytes").unwrap();
         assert!(verify_sidecar_sha256(&path).is_err());
-        fs::write(format!("{}.sha256", path.display()), format!("{}\n", "ab".repeat(32))).unwrap();
+        fs::write(
+            format!("{}.sha256", path.display()),
+            format!("{}\n", "ab".repeat(32)),
+        )
+        .unwrap();
         assert!(verify_sidecar_sha256(&path).is_err());
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(format!("{}.sha256", path.display()));
@@ -217,10 +227,8 @@ mod tests {
 
     #[test]
     fn load_without_model_is_err() {
-        let missing = std::env::temp_dir().join(format!(
-            "sysspectogram-onnx-missing-{}",
-            std::process::id()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("sysspectogram-onnx-missing-{}", std::process::id()));
         match OnnxScorer::load(&missing, true) {
             Err(err) => assert!(err.contains("missing") || err.contains("not enabled")),
             Ok(_) => panic!("expected load to fail without a model"),

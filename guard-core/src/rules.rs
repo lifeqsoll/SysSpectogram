@@ -4,6 +4,46 @@ use crate::Alert;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const MAX_TRACKED_SOURCES: usize = 4_096;
+const MAX_FAIL_HITS_PER_SOURCE: usize = 1_024;
+const MAX_PORTS_PER_SOURCE: usize = 1_024;
+const MAX_PORT_HITS_PER_WINDOW: usize = 20_000;
+const MAX_TRACKED_EGRESS: usize = 16_384;
+const MAX_COOLDOWN_KEYS: usize = 4_096;
+
+fn bounded_insert<K: std::hash::Hash + Eq + Clone>(
+    map: &mut HashMap<K, f64>,
+    key: K,
+    value: f64,
+    capacity: usize,
+) {
+    if !map.contains_key(&key) && map.len() >= capacity {
+        if let Some(oldest) = map
+            .iter()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(key, _)| key.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, value);
+}
+
+fn bound_port_hits(hits: &mut HashMap<String, f64>, now: f64) {
+    hits.retain(|_, ts| now - *ts <= 60.0);
+    while hits.len() > MAX_PORT_HITS_PER_WINDOW {
+        if let Some(oldest) = hits
+            .iter()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(source, _)| source.clone())
+        {
+            hits.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+}
+
 fn now_ts() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -61,10 +101,10 @@ pub struct RuleEngine {
     cfg: RuleEngineConfig,
     fails: HashMap<String, VecDeque<f64>>,
     src_ports: HashMap<String, VecDeque<(f64, u16)>>,
-    port_hits: HashMap<u16, VecDeque<(f64, String)>>,
+    port_hits: HashMap<u16, HashMap<String, f64>>,
     flood_ewma: HashMap<u16, f64>,
     flood_samples: HashMap<u16, usize>,
-    seen_egress: HashSet<String>,
+    seen_egress: HashMap<String, f64>,
     cooldown: HashMap<String, f64>,
     egress_bootstrapped: bool,
 }
@@ -78,15 +118,16 @@ impl RuleEngine {
             port_hits: HashMap::new(),
             flood_ewma: HashMap::new(),
             flood_samples: HashMap::new(),
-            seen_egress: HashSet::new(),
+            seen_egress: HashMap::new(),
             cooldown: HashMap::new(),
             egress_bootstrapped: false,
         }
     }
 
     pub fn seed_egress(&mut self, keys: &[String]) {
+        let now = now_ts();
         for k in keys {
-            self.seen_egress.insert(k.clone());
+            bounded_insert(&mut self.seen_egress, k.clone(), now, MAX_TRACKED_EGRESS);
         }
         self.egress_bootstrapped = true;
     }
@@ -117,7 +158,7 @@ impl RuleEngine {
         if now - last < sec {
             return false;
         }
-        self.cooldown.insert(key.to_string(), now);
+        bounded_insert(&mut self.cooldown, key.to_string(), now, MAX_COOLDOWN_KEYS);
         true
     }
 
@@ -126,10 +167,32 @@ impl RuleEngine {
             return None;
         }
         let now = now_ts();
+        if !self.fails.contains_key(ip) && self.fails.len() >= MAX_TRACKED_SOURCES {
+            if let Some(oldest) = self
+                .fails
+                .iter()
+                .min_by(|a, b| {
+                    a.1.back()
+                        .copied()
+                        .unwrap_or(0.0)
+                        .total_cmp(&b.1.back().copied().unwrap_or(0.0))
+                })
+                .map(|(key, _)| key.clone())
+            {
+                self.fails.remove(&oldest);
+            }
+        }
         let key = ip.to_string();
         let q = self.fails.entry(key.clone()).or_default();
+        q.retain(|ts| now - *ts <= self.cfg.fail_window_sec);
         q.push_back(now);
-        while q.front().is_some_and(|t| now - t > self.cfg.fail_window_sec) {
+        while q.len() > MAX_FAIL_HITS_PER_SOURCE {
+            q.pop_front();
+        }
+        while q
+            .front()
+            .is_some_and(|t| now - t > self.cfg.fail_window_sec)
+        {
             q.pop_front();
         }
         let n = q.len();
@@ -194,12 +257,9 @@ impl RuleEngine {
             return None;
         }
         let q = self.port_hits.entry(port).or_default();
-        q.push_back((now, ip.to_string()));
-        while q.front().is_some_and(|(t, _)| now - t > 60.0) {
-            q.pop_front();
-        }
-        let unique: HashSet<_> = q.iter().map(|(_, i)| i.clone()).collect();
-        let rate = unique.len() as f64;
+        q.insert(ip.to_string(), now);
+        bound_port_hits(q, now);
+        let rate = q.len() as f64;
         let prev = self.flood_ewma.get(&port).copied();
         let samples = *self.flood_samples.get(&port).unwrap_or(&0);
         let baseline = prev.unwrap_or(rate);
@@ -257,9 +317,35 @@ impl RuleEngine {
         }
         let now = now_ts();
         let flood = self.check_flood(ip, port, now);
+        if !self.src_ports.contains_key(ip) && self.src_ports.len() >= MAX_TRACKED_SOURCES {
+            if let Some(oldest) = self
+                .src_ports
+                .iter()
+                .min_by(|a, b| {
+                    a.1.back()
+                        .map(|row| row.0)
+                        .unwrap_or(0.0)
+                        .total_cmp(&b.1.back().map(|row| row.0).unwrap_or(0.0))
+                })
+                .map(|(key, _)| key.clone())
+            {
+                self.src_ports.remove(&oldest);
+            }
+        }
         {
             let q = self.src_ports.entry(ip.to_string()).or_default();
-            q.push_back((now, port));
+            q.retain(|(ts, _)| now - *ts <= self.cfg.scan_window_sec);
+            if let Some((ts, _)) = q
+                .iter_mut()
+                .find(|(_, existing_port)| *existing_port == port)
+            {
+                *ts = now;
+            } else {
+                if q.len() >= MAX_PORTS_PER_SOURCE {
+                    q.pop_front();
+                }
+                q.push_back((now, port));
+            }
             while q
                 .front()
                 .is_some_and(|(t, _)| now - t > self.cfg.scan_window_sec)
@@ -292,10 +378,8 @@ impl RuleEngine {
             a.ip = Some(ip.to_string());
             a.port = Some(port);
             a.ts = now;
-            a.extras.insert(
-                "unique_ports".into(),
-                serde_json::json!(unique_ports.len()),
-            );
+            a.extras
+                .insert("unique_ports".into(), serde_json::json!(unique_ports.len()));
             a.extras.insert("score".into(), serde_json::json!(score));
             a.extras.insert("ports".into(), serde_json::json!(ports));
             return Some(a);
@@ -322,11 +406,11 @@ impl RuleEngine {
             return Some(a);
         }
         if !self.egress_bootstrapped {
-            self.seen_egress.insert(key);
+            bounded_insert(&mut self.seen_egress, key, now_ts(), MAX_TRACKED_EGRESS);
             return None;
         }
-        if !self.seen_egress.contains(&key) {
-            self.seen_egress.insert(key);
+        if !self.seen_egress.contains_key(&key) {
+            bounded_insert(&mut self.seen_egress, key, now_ts(), MAX_TRACKED_EGRESS);
             let unusual = self.cfg.unusual_egress_ports.contains(&port);
             if (self.cfg.alert_new_egress || unusual)
                 && self.cool(&format!("egressnew:{ip}"), 120.0)
@@ -382,7 +466,10 @@ mod tests {
         for _ in 0..5 {
             last = eng.on_auth_fail("203.0.113.20", "root");
         }
-        assert_eq!(last.as_ref().map(|a| a.rule_id.as_str()), Some("bruteforce_ssh"));
+        assert_eq!(
+            last.as_ref().map(|a| a.rule_id.as_str()),
+            Some("bruteforce_ssh")
+        );
     }
 
     #[test]
@@ -431,5 +518,92 @@ mod tests {
                 assert_ne!(a.rule_id, "port_scan_suspected");
             }
         }
+    }
+
+    #[test]
+    fn auth_source_tracking_is_bounded() {
+        let mut eng = RuleEngine::new(RuleEngineConfig::default());
+        for i in 0..5_000 {
+            let ip = format!("198.51.{}.{}", (i / 256) % 256, i % 256);
+            let _ = eng.on_auth_fail(&ip, "root");
+        }
+        assert!(eng.fails.len() <= 4_096);
+    }
+
+    #[test]
+    fn inbound_source_tracking_is_bounded() {
+        let mut eng = RuleEngine::new(RuleEngineConfig {
+            flood_enabled: false,
+            ..Default::default()
+        });
+        for i in 0..5_000 {
+            let ip = format!("198.51.{}.{}", (i / 256) % 256, i % 256);
+            let _ = eng.on_inbound(&ip, 443);
+        }
+        assert!(eng.src_ports.len() <= 4_096);
+    }
+
+    #[test]
+    fn repeated_auth_and_port_hits_keep_only_bounded_unique_window_state() {
+        let mut eng = RuleEngine::new(RuleEngineConfig {
+            flood_enabled: false,
+            ..Default::default()
+        });
+        for _ in 0..100_000 {
+            let _ = eng.on_auth_fail("198.51.100.9", "root");
+            let _ = eng.on_inbound("198.51.100.9", 22);
+        }
+        assert!(eng.fails["198.51.100.9"].len() <= MAX_FAIL_HITS_PER_SOURCE);
+        assert_eq!(eng.src_ports["198.51.100.9"].len(), 1);
+    }
+
+    #[test]
+    fn flood_window_storage_is_bounded() {
+        let mut hits = (0..=MAX_PORT_HITS_PER_WINDOW)
+            .map(|n| (format!("192.0.2.{n}"), 1.0))
+            .collect::<HashMap<_, _>>();
+
+        bound_port_hits(&mut hits, 1.0);
+
+        assert_eq!(hits.len(), MAX_PORT_HITS_PER_WINDOW);
+    }
+
+    #[test]
+    fn repeated_flood_hits_do_not_evict_other_active_sources() {
+        let mut engine = RuleEngine::new(RuleEngineConfig {
+            flood_enabled: true,
+            flood_min_ip_per_min: 10_000.0,
+            ..Default::default()
+        });
+        for n in 0..100 {
+            engine.check_flood(&format!("198.51.100.{n}"), 443, 1.0);
+        }
+        for _ in 0..=MAX_PORT_HITS_PER_WINDOW {
+            engine.check_flood("198.51.100.0", 443, 2.0);
+        }
+
+        assert_eq!(engine.port_hits[&443].len(), 100);
+    }
+
+    #[test]
+    fn egress_baseline_storage_is_bounded() {
+        let mut eng = RuleEngine::new(RuleEngineConfig::default());
+        let keys = (0..MAX_TRACKED_EGRESS + 10)
+            .map(|n| format!("192.0.2.{n}:443"))
+            .collect::<Vec<_>>();
+
+        eng.seed_egress(&keys);
+
+        assert_eq!(eng.seen_egress.len(), MAX_TRACKED_EGRESS);
+    }
+
+    #[test]
+    fn cooldown_storage_is_bounded() {
+        let mut eng = RuleEngine::new(RuleEngineConfig::default());
+        for n in 0..MAX_COOLDOWN_KEYS + 10 {
+            assert!(eng.cool(&format!("test:{n}"), 60.0));
+        }
+
+        assert_eq!(eng.cooldown.len(), MAX_COOLDOWN_KEYS);
     }
 }

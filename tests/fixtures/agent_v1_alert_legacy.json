@@ -1,0 +1,9 @@
+{
+  "schema": "sysspectogram.agent.v1",
+  "kind": "agent",
+  "rule_id": "agent_legacy",
+  "severity": "medium",
+  "message": "Legacy alert",
+  "host_id": "legacy-host",
+  "ts": 1700000001.0
+}

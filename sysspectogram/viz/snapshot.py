@@ -90,12 +90,16 @@ def render_window(
         return None
     window = np.stack(columns, axis=1)  # time x features, as render_alert_panel expects
     live_fallback = False
+    process_timestamps = None
     if proc_matrix is None or proc_labels is None:
         tracker = _ALERT_PROC_TRACKER
         if tracker is not None:
-            proc_matrix, proc_labels = tracker.matrix_for_window(float(t0), float(t1), top_k=8)
+            proc_matrix, proc_labels, process_timestamps = tracker.matrix_snapshot_for_window(
+                float(t0), float(t1), top_k=8
+            )
         if proc_matrix is None or proc_labels is None or proc_matrix.size == 0 or not proc_labels:
             proc_matrix, proc_labels = live_proc_matrix(top_k=8)
+            process_timestamps = None
             live_fallback = True
             if proc_labels:
                 proc_labels = [f"{lab} [live at render]" for lab in proc_labels]
@@ -106,6 +110,8 @@ def render_window(
         proc_labels=proc_labels,
         title=title if not live_fallback else f"{title} (live at render, no history)",
         score=score,
+        metric_timestamps=grid.tolist(),
+        process_timestamps=process_timestamps,
     )
 
 

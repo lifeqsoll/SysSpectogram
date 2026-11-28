@@ -137,7 +137,8 @@ pub fn authorize(action: &str, caller: Caller) -> Result<(), String> {
         let _ = err.read_to_string(&mut stderr);
     }
     // Re-check identity after pkcheck so a mid-flight exec/setuid cannot race us.
-    let start_after = process_start_time(caller.pid).ok_or("caller process vanished after pkcheck")?;
+    let start_after =
+        process_start_time(caller.pid).ok_or("caller process vanished after pkcheck")?;
     if start_after != start {
         return Err("caller process start-time changed during authorization".into());
     }
@@ -192,7 +193,10 @@ fn handle(stream: UnixStream, serial: Arc<Mutex<()>>) {
     let mut line = String::new();
     let mut reader = BufReader::new(Read::take(&stream, MAX_REQUEST_BYTES));
     if let Err(e) = reader.read_line(&mut line) {
-        reply(&stream, json!({"ok": false, "message": format!("read: {e}")}));
+        reply(
+            &stream,
+            json!({"ok": false, "message": format!("read: {e}")}),
+        );
         return;
     }
     let request: Value = match serde_json::from_str(line.trim()) {
@@ -205,9 +209,15 @@ fn handle(stream: UnixStream, serial: Arc<Mutex<()>>) {
             return;
         }
     };
-    let op = request.get("op").and_then(Value::as_str).unwrap_or_default();
+    let op = request
+        .get("op")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-    eprintln!("sysspectogram-helper: op={op} uid={} pid={}", caller.uid, caller.pid);
+    eprintln!(
+        "sysspectogram-helper: op={op} uid={} pid={}",
+        caller.uid, caller.pid
+    );
 
     let response = if needs_serial(op) {
         let _guard = serial.lock().unwrap_or_else(|e| e.into_inner());
@@ -229,7 +239,10 @@ fn chown_socket_group(path: &str, group: &str) -> std::io::Result<()> {
     // while checking for null, and this runs once before any worker threads exist.
     let gr = unsafe { libc::getgrnam(cgroup.as_ptr()) };
     if gr.is_null() {
-        return Err(Error::new(ErrorKind::NotFound, format!("group {group} not found")));
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            format!("group {group} not found"),
+        ));
     }
     let gid = unsafe { (*gr).gr_gid };
     // -1 leaves the owner unchanged.
@@ -241,8 +254,8 @@ fn chown_socket_group(path: &str, group: &str) -> std::io::Result<()> {
 }
 
 fn main() {
-    let path = std::env::var("SYSSPECTOGRAM_HELPER_SOCKET")
-        .unwrap_or_else(|_| SOCKET_DEFAULT.to_string());
+    let path =
+        std::env::var("SYSSPECTOGRAM_HELPER_SOCKET").unwrap_or_else(|_| SOCKET_DEFAULT.to_string());
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
@@ -255,10 +268,15 @@ fn main() {
     // could not write to it. Hand the socket to that group explicitly; polkit still
     // checks every mutating operation.
     // The runtime directory must also be traversable by the group (0750 root:root blocks it).
-    if let Some(dir) = std::path::Path::new(&path).parent().and_then(|d| d.to_str()) {
+    if let Some(dir) = std::path::Path::new(&path)
+        .parent()
+        .and_then(|d| d.to_str())
+    {
         if !dir.is_empty() {
             if let Err(e) = chown_socket_group(dir, "sysspectogram") {
-                eprintln!("sysspectogram-helper: runtime dir group not set ({e}); only root can connect");
+                eprintln!(
+                    "sysspectogram-helper: runtime dir group not set ({e}); only root can connect"
+                );
             }
         }
     }

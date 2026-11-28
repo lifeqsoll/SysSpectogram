@@ -188,8 +188,8 @@ fn install_helper_release(tag: Option<String>) -> Result<Value, String> {
             sig_url = url;
         }
     }
-    let script_url = script_url
-        .ok_or_else(|| "release missing install-helper-from-release.sh".to_string())?;
+    let script_url =
+        script_url.ok_or_else(|| "release missing install-helper-from-release.sh".to_string())?;
     let sig_url = sig_url.ok_or_else(|| {
         "release missing install-helper-from-release.sh.minisig (minisign required)".to_string()
     })?;
@@ -201,9 +201,7 @@ fn install_helper_release(tag: Option<String>) -> Result<Value, String> {
             .map_err(|e| format!("download {url}: {e}"))?
             .into_reader();
         let mut buf = Vec::new();
-        reader
-            .read_to_end(&mut buf)
-            .map_err(|e| e.to_string())?;
+        reader.read_to_end(&mut buf).map_err(|e| e.to_string())?;
         Ok(buf)
     };
     let script_bytes = download(&script_url)?;
@@ -503,9 +501,8 @@ fn timeseries_metrics() -> Result<Vec<String>, String> {
 
 #[tauri::command]
 fn timeseries_latest(metrics: Option<Vec<String>>) -> Result<Vec<timeseries::Latest>, String> {
-    let names: Vec<String> = metrics.unwrap_or_else(|| {
-        LIVE_METRICS.iter().map(|s| (*s).to_string()).collect()
-    });
+    let names: Vec<String> =
+        metrics.unwrap_or_else(|| LIVE_METRICS.iter().map(|s| (*s).to_string()).collect());
     let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
     timeseries::latest(&paths::timeseries_db(), &refs)
 }
@@ -578,13 +575,20 @@ async fn incidents_refresh(limit: Option<usize>) -> Result<Vec<Value>, String> {
 /// Spectrogram PNG for one incident, rendered on demand from the timeseries store.
 #[tauri::command]
 async fn incident_spectrogram(id: String) -> Result<tauri::ipc::Response, String> {
-    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         return Err("incident id has unexpected characters".into());
     }
     tauri::async_runtime::spawn_blocking(move || -> Result<tauri::ipc::Response, String> {
         let out = paths::reports_dir().join(format!("spectro-{id}.png"));
         let out_str = out.display().to_string();
-        cli::run_text(&["spectro", "--incident", id.as_str(), "--out", out_str.as_str()])?;
+        cli::run_text(&[
+            "spectro",
+            "--incident",
+            id.as_str(),
+            "--out",
+            out_str.as_str(),
+        ])?;
         let bytes = std::fs::read(&out).map_err(|e| format!("cannot read {out_str}: {e}"))?;
         Ok(tauri::ipc::Response::new(bytes))
     })
@@ -602,10 +606,8 @@ fn unlock_code() -> Result<Option<String>, String> {
             let code = raw.trim().to_string();
             // Steam-like alphabet: A-Z2-9 without 0/O/1/I/L (DEFAULT_CODE_LEN=10).
             const ALPH: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-            let valid = code.len() == 10
-                && code
-                    .bytes()
-                    .all(|b| ALPH.contains(&b.to_ascii_uppercase()));
+            let valid =
+                code.len() == 10 && code.bytes().all(|b| ALPH.contains(&b.to_ascii_uppercase()));
             Ok(if valid {
                 Some(code.to_ascii_uppercase())
             } else {
@@ -619,7 +621,8 @@ fn unlock_code() -> Result<Option<String>, String> {
 
 #[tauri::command]
 fn incident_report(id: String, format: String) -> Result<String, String> {
-    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         return Err("incident id has unexpected characters".into());
     }
     let fmt: &'static str = match format.as_str() {
@@ -700,12 +703,7 @@ fn fleet_pair_start(
     identity: Option<String>,
     host_key_line: Option<String>,
 ) -> Result<Value, String> {
-    let mut args = vec![
-        "fleet".into(),
-        "pair-start".into(),
-        "--ssh".into(),
-        ssh,
-    ];
+    let mut args = vec!["fleet".into(), "pair-start".into(), "--ssh".into(), ssh];
     if let Some(h) = home.filter(|x| !x.is_empty()) {
         args.extend(["--home".into(), h]);
     }
@@ -895,16 +893,20 @@ fn fleet_ban(scope: String, ip: String, ttl: Option<f64>) -> Result<Value, Strin
 
 #[tauri::command]
 fn control_action(name: String, payload: Value) -> Result<Value, String> {
-    let safe = name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    let safe = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !name.is_empty()
         && name.len() <= 32;
     if !safe {
         return Err("bad action name".into());
     }
     let raw = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-    cli::run_json(&["control", "action", name.as_str(), "--payload", raw.as_str()])
+    cli::run_json(&[
+        "control",
+        "action",
+        name.as_str(),
+        "--payload",
+        raw.as_str(),
+    ])
 }
 
 #[tauri::command]
@@ -995,10 +997,7 @@ fn live_loop(app: AppHandle) {
             if fresh.is_empty() {
                 continue;
             }
-            let sample_at = fresh
-                .iter()
-                .map(|row| row.ts)
-                .fold(0.0_f64, f64::max);
+            let sample_at = fresh.iter().map(|row| row.ts).fold(0.0_f64, f64::max);
             let _ = app.emit(
                 "live",
                 json!({ "at": sample_at.max(now - FRESH_SEC), "latest": fresh }),

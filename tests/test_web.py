@@ -21,6 +21,19 @@ def test_web_action_dry_ban():
     assert bus.alerts[0].kind == "action"
 
 
+def test_web_action_null_ttl_is_finite_and_explicit_permanent_is_supported():
+    bus = LiveBus()
+    ctl = WebControllers(bus=bus, nft=NftBackend(), watcher=None, dry_run=True)
+
+    out = ctl.run("ban", {"ip": "203.0.113.9", "ttl": None})
+
+    assert out["ok"] is True
+    assert "permanent" not in str(out["result"])
+    perm = ctl.run("ban", {"ip": "203.0.113.10", "permanent": True})
+    assert perm["ok"] is True
+    assert "permanent" in str(perm["result"])
+
+
 def test_web_action_gated_by_unlock():
     bus = LiveBus()
     nft = NftBackend()
@@ -77,6 +90,47 @@ def test_live_bus_snapshot():
     assert snap["host_id"] == "h1"
     assert snap["cpu"][-1] == 10
     assert snap["alerts"][0]["title"] == "t"
+
+
+def test_live_bus_exposes_agent_telemetry_runtime_diagnostics():
+    bus = LiveBus()
+    bus.set_agent_runtime(
+        enabled=True,
+        last_sample_ts=100.0,
+        received=12,
+        invalid=2,
+        rate_limited=3,
+        shadow_enabled=True,
+        sample_interval_ms=1000.0,
+        callback_ms=2.5,
+        shadow={
+            "matches": 8,
+            "comparable": 7,
+            "incomplete": 1,
+            "expired": 2,
+            "dropped": 1,
+        },
+    )
+    diagnostics = bus.snapshot(now=105.0)["agent_metrics"]
+    assert diagnostics == {
+        "enabled": True,
+        "status": "stale",
+        "last_sample_ts": 100.0,
+        "age_seconds": 5.0,
+        "received": 12,
+        "invalid": 2,
+        "rate_limited": 3,
+        "shadow_enabled": True,
+        "sample_interval_ms": 1000.0,
+        "callback_ms": 2.5,
+        "shadow": {
+            "matches": 8,
+            "comparable": 7,
+            "incomplete": 1,
+            "expired": 2,
+            "dropped": 1,
+        },
+    }
 
 
 def test_validate_webapp_init_data_roundtrip():

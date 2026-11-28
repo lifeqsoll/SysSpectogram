@@ -7,7 +7,7 @@
 
 Флаги CLI имеют приоритет над отдельными ключами (например `--epochs` перекрывает `train.epochs`).
 
-Актуально для **1.5.0**: `runtime.prefer: onnx` (без артефактов — metrics-only), `perimeter.scan_unique_ports`, `telegram.notify`, `guard_core.use_for_rules` / `use_for_risk`. Полная EN-таблица: [CONFIG.md](CONFIG.md). Копия в колесе должна совпадать с `configs/` (`scripts/check_bundled_configs.py`).
+Актуально для **1.6.0**: `runtime.prefer: onnx` (без артефактов — metrics-only), `perimeter.scan_unique_ports`, `telegram.notify`, `guard_core.use_for_rules` / `use_for_risk`, Rust metrics shadow и опциональный `forensic.enabled`. Полная EN-таблица: [CONFIG.md](CONFIG.md). Копия в колесе должна совпадать с `configs/` (`scripts/check_bundled_configs.py`).
 
 ---
 
@@ -65,6 +65,28 @@ CLI `--window` / `--stride` у `build-dataset` перекрывают эти з�
 | --- | --- | --- | --- |
 | `default_threshold` | float | `0.5` | Запасной порог; на inference берётся `artifacts/meta.json` |
 
+## `forensic`
+
+| Ключ | Смысл |
+| --- | --- |
+| `enabled` | `false` по умолчанию; сохранять локальный набор доказательств при сохранении инцидентов командой `incidents list` |
+| `retention_days` | Удалять наборы старше указанного срока при новой записи (1–3650 дней, default 7) |
+| `max_disk_mb` | Общий лимит JSON-наборов; сначала удаляются старые (1–10240 МБ, default 256) |
+
+Набор содержит нормализованные сигналы правил и разрешённые метрики. Исходный
+текст алертов, extras, командные строки, payload сети и произвольное содержимое
+файлов не сохраняются. Файлы доступны только владельцу; SHA-256 помогает
+проверить целостность. Локальный хеш не защищает от изменения или удаления
+доказательств при компрометации root.
+
+## `incident_store`
+
+| Ключ | По умолчанию | Смысл |
+| --- | --- | --- |
+| `retention_days` | `365` | Удалять старые записи инцидентов при обновлении хранилища (1–3650 дней) |
+| `max_records` | `10000` | Максимум записей `incident.v1` (1–100000); первыми удаляются старые |
+| `max_disk_mb` | `256` | Максимальный размер JSONL хранилища в МБ (1–10240); первыми удаляются старые записи |
+
 ---
 
 ## `host`
@@ -119,6 +141,10 @@ CLI `--window` / `--stride` у `build-dataset` перекрывают эти з�
 | `metrics` | Лёгкие метрики на live web |
 | `socket` | `null` → `$XDG_RUNTIME_DIR/sysspectogram-agent.sock` (0600) |
 | `require_hmac` | Отклонять unsigned critical (kirk + unexpected root) |
+| `metrics_shadow` | `false` | Сравнивать близкие CPU, память и сеть агента с Python, только для диагностики |
+| `metrics_history` | `60` | Хранить в памяти последние 1–300 выборок Rust; значение по умолчанию 60 |
+| `network_sensor.enabled` | `false` | Дополнительные userspace TCP снимки из procfs с приблизительной атрибуцией процесса; без новых eBPF проб |
+| `network_sensor.interval_sec` | `15` | Интервал ограниченного сканирования, 10–300 секунд |
 | `root_watch` | Новый uid=0 через ProcWatcher ([ROOT_WATCH.md](ROOT_WATCH.md)) |
 | `root_learn_sec` | Окно обучения root PID (сек) |
 | `cooldown_sec` | Cooldown TG-алертов агента |

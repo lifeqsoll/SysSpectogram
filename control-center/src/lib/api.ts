@@ -110,6 +110,16 @@ export interface Incident {
   event_count: number;
   severity: string;
   risk_max: number | null;
+  risk_explanation?: string[];
+  evidence?: {
+    schema: string;
+    file: string;
+    sha256: string;
+    size_bytes: number;
+    metrics_samples: number;
+    signal_count: number;
+    action_count?: number;
+  };
   rules: string[];
   entities: Record<string, string[]>;
   attack: string[];

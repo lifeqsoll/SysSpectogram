@@ -6,6 +6,7 @@ For the deeper model (assets, adversaries, residual risk) see [docs/THREAT_MODEL
 
 ## Recent hardening
 
+- **1.6.0** — Rust metrics shadow metadata and event provenance; bounded incident evidence and wall-clock spectrogram labels; explicit permanent-ban handling and atomic timed-member refresh. See `CHANGELOG.md` `[1.6.0]` and [RELEASE_v1.6.0.md](docs/RELEASE_v1.6.0.md).
 - **1.5.0** — live guard-core RuleEngine/risk over Unix socket (Python fallback); ban6 migrate preserves IPv6 members; Telegram `/notify` filters. See `CHANGELOG.md` `[1.5.0]` and [RELEASE_v1.5.0.md](docs/RELEASE_v1.5.0.md).
 - **1.4.1** — HMAC-signed agent stop markers (do not trust signal `si_pid` alone), verified pidfile identity, eBPF sender `comm`/`ppid`, quieter setuid/openat, protect/prefix/flow/login hardening. See `CHANGELOG.md` `[1.4.1]`.
 
@@ -13,7 +14,8 @@ For the deeper model (assets, adversaries, residual risk) see [docs/THREAT_MODEL
 
 | Version | Supported |
 | --- | --- |
-| **1.5.x** | Full support (current) |
+| **1.6.x** | Full support (current) |
+| **1.5.x** | Security fixes |
 | **1.4.x** | Security fixes |
 | **1.3.x** | Security fixes |
 | **1.2.x** | Security fixes |
@@ -175,5 +177,5 @@ Full write-up: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 | [ROOT_WATCH.md](docs/ROOT_WATCH.md) | Unexpected root |
 | [KIRK.md](docs/KIRK.md) | Integrity / isolate |
 | [CONTROL_CENTER.md](docs/CONTROL_CENTER.md) | Helper + polkit surface |
-| [RELEASE_v1.5.0.md](docs/RELEASE_v1.5.0.md) | Latest release notes |
+| [RELEASE_v1.6.0.md](docs/RELEASE_v1.6.0.md) | Latest release notes |
 | [FRIEND.md](docs/FRIEND.md) | Friend install path |

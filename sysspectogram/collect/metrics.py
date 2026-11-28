@@ -1,10 +1,32 @@
 from __future__ import annotations
 
 import time
+import math
 from pathlib import Path
 from typing import Any
 
 import psutil
+
+
+def counter_rate(
+    current: int | float, previous: int | float | None, elapsed_seconds: float
+) -> float | None:
+    """Return a counter rate, or None when the interval cannot be trusted."""
+    if previous is None or not math.isfinite(elapsed_seconds) or elapsed_seconds <= 0:
+        return None
+    if not math.isfinite(current) or not math.isfinite(previous):
+        return None
+    delta = current - previous
+    if delta < 0:
+        return None
+    return float(delta / elapsed_seconds)
+
+
+def elapsed_seconds(current: float, previous: float | None) -> float | None:
+    """Return a positive elapsed interval measured with a monotonic clock."""
+    if previous is None or current <= previous:
+        return None
+    return current - previous
 
 
 def _read_vmstat() -> dict[str, int]:
@@ -90,6 +112,7 @@ class MetricsCollector:
         self._prev_disk: Any | None = None
         self._prev_vm: dict[str, int] = {}
         self._prev_ts: float | None = None
+        self._prev_monotonic: float | None = None
         self._sock_est = 0
         self._sock_listen = 0
         self.columns = self._build_columns()
@@ -129,16 +152,14 @@ class MetricsCollector:
         return cols
 
     def _rate(self, cur: float, prev: float | None, dt: float) -> float:
-        if prev is None or dt <= 0:
-            return 0.0
-        delta = cur - prev
-        if delta < 0:
-            return 0.0
-        return float(delta / dt)
+        rate = counter_rate(cur, prev, dt)
+        return 0.0 if rate is None else rate
 
     def sample(self) -> dict[str, float]:
         now = time.time()
-        dt = 1.0 if self._prev_ts is None else max(now - self._prev_ts, 1e-6)
+        monotonic_now = time.monotonic()
+        elapsed = elapsed_seconds(monotonic_now, self._prev_monotonic)
+        dt = 1.0 if elapsed is None else elapsed
 
         cpu_total = float(psutil.cpu_percent(interval=None))
         per_core = [float(x) for x in psutil.cpu_percent(percpu=True, interval=None)]
@@ -196,6 +217,7 @@ class MetricsCollector:
         gpu_util, gpu_mem = _read_gpu()
 
         self._prev_ts = now
+        self._prev_monotonic = monotonic_now
         self._tick += 1
 
         row: dict[str, float] = {

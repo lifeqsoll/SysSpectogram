@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import json
+import fcntl
 import math
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 
-# Kernel set timeout upper bound for auto-bans (D-1 / F-01). Forever bans forbidden.
+# Kernel set timeout upper bound for finite bans.
 DEFAULT_MAX_BAN_TTL_SEC = 7 * 24 * 3600
 DEFAULT_MIN_BAN_TTL_SEC = 60
 # nft 1.1.x requires a flag *list* after `/`; bare `syn / syn` is a syntax error.
@@ -37,6 +43,39 @@ DEFAULT_TELEGRAM_EGRESS_CIDRS = (
     "2a0a:f280::/32",
 )
 _STUB_DNS = frozenset({"127.0.0.1", "127.0.0.53", "::1"})
+_BAN_STATE_LOCK_PATH = "/run/lock/sysspectogram-ban-state.lock"
+
+
+@contextmanager
+def _shared_ban_state_lock():
+    """Serialize nft state decisions across the guard and privileged helper."""
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(_BAN_STATE_LOCK_PATH, flags)
+    try:
+        metadata = os.fstat(fd)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_uid != 0
+            or metadata.st_mode & 0o007
+            or metadata.st_mode & 0o060 != 0o060
+        ):
+            raise OSError("shared ban-state lock has unsafe owner, type, or permissions")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _serialize_ban_mutation(fn):
+    @wraps(fn)
+    def wrapped(self, *args, **kwargs):
+        with self._ban_lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapped
 
 
 def _dns_egress_targets() -> list[tuple[str, str, tuple[int, ...]]]:
@@ -341,6 +380,7 @@ class NftBackend:
         self.table = table
         self.chain = chain
         self.bans: dict[str, BanRecord] = {}
+        self._ban_lock = threading.RLock()
         self.never_ban_cidrs: list[str] = list(never_ban_cidrs or [])
         self.max_ban_ttl_sec = float(max_ban_ttl_sec)
         try:
@@ -391,7 +431,7 @@ class NftBackend:
         return False
 
     def _clamp_ttl(self, ttl_sec: float | None) -> float:
-        """Clamp a positive finite TTL. ``None`` → max. Raises ``ValueError`` for junk."""
+        """Clamp a positive finite TTL. Missing/null TTL retains the finite default."""
         if ttl_sec is None:
             return self.max_ban_ttl_sec
         try:
@@ -552,11 +592,13 @@ class NftBackend:
             "add set inet sysspectogram ban6 { type ipv6_addr; flags interval,timeout; }",
         ]
         if elems:
-            rendered = ", ".join(f"{ip} timeout {ttl}s" for ip, ttl in elems)
+            rendered = ", ".join(
+                f"{ip} timeout {ttl}s" if ttl is not None else ip for ip, ttl in elems
+            )
             lines.append(f"add element inet sysspectogram ban6 {{ {rendered} }}")
         self._nft_stdin("\n".join(lines) + "\n")
 
-    def _parse_ban6_elements_json(self) -> list[tuple[str, int]] | None:
+    def _parse_ban6_elements_json(self) -> list[tuple[str, int | None]] | None:
         """Parse ban6 members via ``nft -j`` through the same backend ``_run`` as list."""
         if not shutil.which("nft"):
             return None
@@ -571,7 +613,7 @@ class NftBackend:
             return None
         now = time.time()
         seen: set[str] = set()
-        out: list[tuple[str, int]] = []
+        out: list[tuple[str, int | None]] = []
 
         def walk(node: object) -> None:
             if isinstance(node, dict):
@@ -579,14 +621,13 @@ class NftBackend:
                     inner = node["elem"]
                     val = inner.get("val")
                     if isinstance(val, str) and val not in seen:
-                        ttl = 0
+                        ttl: int | None = None
                         if isinstance(inner.get("expires"), (int, float)):
                             ttl = max(1, int(float(inner["expires"]) - now))
                         elif isinstance(inner.get("timeout"), (int, float)):
                             ttl = max(1, int(inner["timeout"]))
-                        if ttl > 0:
-                            seen.add(val)
-                            out.append((val, ttl))
+                        seen.add(val)
+                        out.append((val, ttl))
                 for value in node.values():
                     walk(value)
             elif isinstance(node, list):
@@ -597,8 +638,17 @@ class NftBackend:
         return out
 
     @staticmethod
-    def _parse_ban6_elements_text(text: str) -> list[tuple[str, int]]:
-        elems: list[tuple[str, int]] = []
+    def _parse_ban6_elements_text(text: str) -> list[tuple[str, int | None]]:
+        elems: list[tuple[str, int | None]] = []
+        seen: set[str] = set()
+        for token in re.findall(
+            r"(?<![\w:])(?:[\da-fA-F]{0,4}:){2,7}[\da-fA-F:]+(?:/\d{1,3})?",
+            text or "",
+        ):
+            ip = token.rstrip(",}")
+            if ip and ip not in seen:
+                seen.add(ip)
+                elems.append((ip, None))
         for match in re.finditer(
             r"([\da-fA-F:.]+(?:/\d{1,3})?)\s+timeout\s+(\d+)([smhd]?)",
             text or "",
@@ -612,6 +662,7 @@ class NftBackend:
                 ttl *= 3600
             elif unit == "d":
                 ttl *= 86400
+            elems = [(existing, lifetime) for existing, lifetime in elems if existing != ip]
             elems.append((ip, max(1, ttl)))
         return elems
 
@@ -622,7 +673,98 @@ class NftBackend:
     def _set_name(self, family: str) -> str:
         return "ban6" if family == "ip6" else "ban4"
 
-    def ban_ip(self, ip: str, ttl_sec: float | None = 3600.0, dry_run: bool = False) -> str:
+    def _live_nft_element_state(self, family: str, ip: str) -> str | None:
+        """Return permanent/timed/absent from the kernel set, or None if unreadable."""
+        code, raw = self._run(
+            ["nft", "-j", "list", "set", "inet", "sysspectogram", self._set_name(family)]
+        )
+        if code != 0:
+            return None
+        try:
+            parsed = json.loads(raw or "[]")
+        except json.JSONDecodeError:
+            return None
+        found: str | None = None
+        overlapping: str | None = None
+
+        try:
+            target = ip_network(ip, strict=False)
+        except ValueError:
+            return None
+
+        def match_kind(value: object) -> str | None:
+            if isinstance(value, str):
+                try:
+                    candidate = ip_network(value, strict=False)
+                except ValueError:
+                    return None
+                if candidate.version != target.version or not candidate.overlaps(target):
+                    return None
+                return "exact" if candidate == target else "overlap"
+            if isinstance(value, list):
+                matches = [match_kind(item) for item in value]
+                return "exact" if "exact" in matches else "overlap" if "overlap" in matches else None
+            if not isinstance(value, dict):
+                return None
+            if "val" in value:
+                return match_kind(value["val"])
+            prefix = value.get("prefix")
+            if isinstance(prefix, dict):
+                addr, length = prefix.get("addr"), prefix.get("len")
+                try:
+                    return match_kind(f"{addr}/{length}")
+                except (TypeError, ValueError):
+                    return None
+            if "addr" in value and "len" in value:
+                try:
+                    return match_kind(f"{value['addr']}/{value['len']}")
+                except (TypeError, ValueError):
+                    return None
+            return None
+
+        def timed(value: object) -> bool:
+            if isinstance(value, dict):
+                return "timeout" in value or "expires" in value or any(
+                    timed(child) for child in value.values()
+                )
+            if isinstance(value, list):
+                return any(timed(child) for child in value)
+            return False
+
+        def walk(node: object) -> None:
+            nonlocal found, overlapping
+            if isinstance(node, dict):
+                elem = node.get("elem")
+                elements = elem if isinstance(elem, list) else [elem]
+                for item in elements:
+                    match = match_kind(item)
+                    if match:
+                        state = "timed" if timed(item) else "permanent"
+                        if match == "overlap":
+                            if overlapping != "permanent" or state == "permanent":
+                                overlapping = state
+                            continue
+                        if found != "permanent" or state == "permanent":
+                            found = state
+                for child in node.values():
+                    walk(child)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+
+        walk(parsed)
+        return found or (f"overlap_{overlapping}" if overlapping else "absent")
+
+    @_serialize_ban_mutation
+    def ban_ip(
+        self,
+        ip: str,
+        ttl_sec: float | None = 3600.0,
+        dry_run: bool = False,
+        *,
+        allow_active_ssh: bool = False,
+        permanent: bool = False,
+    ) -> str:
         from sysspectogram.net_ip import nft_saddr_family
 
         try:
@@ -644,18 +786,27 @@ class NftBackend:
                 allow_private_bans=self.allow_private_bans,
                 extra_cidrs=extra,
                 ssh_port=self.ssh_port,
+                protect_ssh_sessions=not allow_active_ssh,
             )
             if reason:
                 return f"protected skip {ip} ({reason})"
         try:
-            ttl = self._clamp_ttl(ttl_sec)
+            ttl = None if permanent else self._clamp_ttl(ttl_sec)
         except ValueError as exc:
             return f"refuse ban: {exc}"
-        expires = time.time() + ttl
-        comment = f"sysspectogram:{ip}:{int(expires)}"
+        expires = time.time() + ttl if ttl is not None else None
+        comment = (
+            f"sysspectogram:{ip}:{int(expires)}"
+            if expires is not None
+            else f"sysspectogram:{ip}:permanent"
+        )
         if dry_run:
             self.bans[ip] = BanRecord(ip, time.time(), expires, comment, None, "dry-run")
-            return f"dry-run ban {ip} ttl={ttl}"
+            return (
+                f"dry-run ban {ip} ttl={int(ttl)}"
+                if ttl is not None
+                else f"dry-run ban {ip} permanent"
+            )
         # Friend path (F-02): non-root guard bans via helper group auth, not CAP_NET_ADMIN.
         if os.geteuid() != 0:
             from sysspectogram.response.helper_ban import HelperBanBackend, helper_available
@@ -664,15 +815,31 @@ class NftBackend:
                 return HelperBanBackend(
                     never_ban_cidrs=self.never_ban_cidrs,
                     allow_private_bans=self.allow_private_bans,
-                ).ban_ip(ip, ttl_sec=ttl, dry_run=False)
+                ).ban_ip(
+                    ip,
+                    ttl_sec=ttl,
+                    dry_run=False,
+                    allow_active_ssh=allow_active_ssh,
+                    permanent=permanent,
+                )
             return "nft failed: no privileges (install helper and join group sysspectogram)"
         backend = "memory"
         if shutil.which("nft"):
-            self._ensure_table()
-            set_name = self._set_name(family)
-            # Named set + kernel timeout (fail2ban-style). No comment argv (F-01).
-            code, out = self._run(
-                [
+            with _shared_ban_state_lock():
+                self._ensure_table()
+                set_name = self._set_name(family)
+                live_state = self._live_nft_element_state(family, ip)
+                if live_state is None:
+                    return f"nft failed: cannot inspect live {set_name} state before updating {ip}"
+                if live_state.startswith("overlap_"):
+                    return (
+                        f"refuse ban {ip}: nft set has an overlapping prefix; "
+                        "remove or target the existing prefix explicitly"
+                    )
+                if live_state == "permanent":
+                    self.bans[ip] = BanRecord(ip, time.time(), None, f"sysspectogram:{ip}:permanent", None, "nft")
+                    return f"banned {ip} permanent backend=nft"
+                add_cmd = [
                     "nft",
                     "add",
                     "element",
@@ -681,48 +848,54 @@ class NftBackend:
                     set_name,
                     "{",
                     ip,
-                    "timeout",
-                    f"{int(ttl)}s",
-                    "}",
                 ]
-            )
-            if code != 0:
-                # Element may already exist — try delete+add once.
-                self._run(
-                    [
-                        "nft",
-                        "delete",
-                        "element",
-                        "inet",
-                        "sysspectogram",
-                        set_name,
-                        "{",
-                        ip,
-                        "}",
-                    ]
-                )
-                code, out = self._run(
-                    [
-                        "nft",
-                        "add",
-                        "element",
-                        "inet",
-                        "sysspectogram",
-                        set_name,
-                        "{",
-                        ip,
-                        "timeout",
-                        f"{int(ttl)}s",
-                        "}",
-                    ]
-                )
-            if code != 0:
-                return f"nft failed: {out.strip()}"
+                if ttl is not None:
+                    add_cmd.extend(["timeout", f"{int(ttl)}s"])
+                add_cmd.append("}")
+                if live_state == "timed":
+                    # nft has no `replace element`; delete+add in one -f batch is
+                    # one kernel transaction and refreshes (or removes) timeout.
+                    element = " ".join(add_cmd[7:-1])
+                    script = (
+                        f"delete element inet sysspectogram {set_name} {{ {ip} }}\n"
+                        f"add element inet sysspectogram {set_name} {{ {element} }}\n"
+                    )
+                    code, out = self._nft_stdin(script)
+                else:
+                    code, out = self._run(add_cmd)
+                if code != 0:
+                    return f"nft failed: {out.strip()}"
             backend = "nft"
         elif shutil.which("iptables") or shutil.which("ip6tables"):
             ipt = "ip6tables" if family == "ip6" and shutil.which("ip6tables") else "iptables"
             if family == "ip6" and ipt != "ip6tables":
                 return "no ip6tables available for IPv6 ban"
+            if ttl is not None:
+                code, existing_rules = self._run([ipt, "-S", "INPUT"])
+                if code == 0:
+                    permanent_comment = f"sysspectogram:{ip}:permanent"
+                    for line in existing_rules.splitlines():
+                        try:
+                            tokens = shlex.split(line)
+                        except ValueError:
+                            continue
+                        try:
+                            source = ip_network(tokens[tokens.index("-s") + 1], strict=False)
+                            target = ip_address(ip)
+                            is_exact_source = (
+                                source.version == target.version
+                                and source.prefixlen == target.max_prefixlen
+                                and source.network_address == target
+                            )
+                            is_drop = tokens[tokens.index("-j") + 1] == "DROP"
+                            comment = tokens[tokens.index("--comment") + 1]
+                        except (ValueError, IndexError):
+                            continue
+                        if is_exact_source and is_drop and comment == permanent_comment:
+                            self.bans[ip] = BanRecord(
+                                ip, time.time(), None, permanent_comment, None, ipt
+                            )
+                            return f"banned {ip} permanent backend={ipt}"
             # Replace existing DROP for this source if present.
             self._run([ipt, "-D", "INPUT", "-s", ip, "-j", "DROP"])
             code, out = self._run(
@@ -746,8 +919,13 @@ class NftBackend:
         else:
             return "no nft/iptables available"
         self.bans[ip] = BanRecord(ip, time.time(), expires, comment, None, backend)
-        return f"banned {ip} ttl={ttl} backend={backend}"
+        return (
+            f"banned {ip} ttl={int(ttl)} backend={backend}"
+            if ttl is not None
+            else f"banned {ip} permanent backend={backend}"
+        )
 
+    @_serialize_ban_mutation
     def unban_ip(self, ip: str, dry_run: bool = False) -> str:
         from sysspectogram.net_ip import nft_saddr_family
 
@@ -769,25 +947,26 @@ class NftBackend:
             return "nft unban failed: no privileges (install helper)"
         if shutil.which("nft"):
             set_name = self._set_name(family)
-            code, out = self._run(
-                [
-                    "nft",
-                    "delete",
-                    "element",
-                    "inet",
-                    "sysspectogram",
-                    set_name,
-                    "{",
-                    ip,
-                    "}",
-                ]
-            )
-            if code != 0:
-                # Already gone is ok for idempotent unban.
-                if "No such file" in out or "does not exist" in out or "not found" in out.lower():
-                    return f"unbanned {ip} nft (absent)"
-                return f"nft unban failed: {out.strip()}"
-            return f"unbanned {ip} nft set={set_name}"
+            with _shared_ban_state_lock():
+                code, out = self._run(
+                    [
+                        "nft",
+                        "delete",
+                        "element",
+                        "inet",
+                        "sysspectogram",
+                        set_name,
+                        "{",
+                        ip,
+                        "}",
+                    ]
+                )
+                if code != 0:
+                    # Already gone is ok for idempotent unban.
+                    if "No such file" in out or "does not exist" in out or "not found" in out.lower():
+                        return f"unbanned {ip} nft (absent)"
+                    return f"nft unban failed: {out.strip()}"
+                return f"unbanned {ip} nft set={set_name}"
         ipt = "ip6tables" if family == "ip6" and shutil.which("ip6tables") else "iptables"
         if shutil.which(ipt):
             for _ in range(8):
@@ -802,10 +981,43 @@ class NftBackend:
         out = self.list_bans_result()
         return list(out.get("ips") or []) if out.get("ok") and out.get("source") == "nft" else []
 
+    @_serialize_ban_mutation
     def list_bans(self) -> list[BanRecord]:
         now = time.time()
         expired = [ip for ip, b in self.bans.items() if b.expires and b.expires <= now]
         for ip in expired:
+            record = self.bans.get(ip)
+            if record is not None and record.backend == "nft" and os.geteuid() == 0:
+                try:
+                    from sysspectogram.net_ip import nft_saddr_family
+
+                    family, canonical = nft_saddr_family(ip, allow_private=True)
+                    with _shared_ban_state_lock():
+                        live_state = self._live_nft_element_state(family, canonical)
+                    if live_state == "permanent":
+                        record.expires = None
+                        record.comment = f"sysspectogram:{canonical}:permanent"
+                        continue
+                    if live_state in {"timed", "absent"}:
+                        # The kernel owns nft timeouts; never delete based on a
+                        # process-local deadline that can race with promotion.
+                        self.bans.pop(ip, None)
+                        continue
+                    # An unreadable set is not evidence that deletion is safe.
+                    continue
+                except (OSError, ValueError):
+                    continue
+            if os.geteuid() == 0 and shutil.which("nft"):
+                try:
+                    from sysspectogram.net_ip import nft_saddr_family
+
+                    family, canonical = nft_saddr_family(ip, allow_private=True)
+                    if self._live_nft_element_state(family, canonical) == "permanent":
+                        self.bans[ip].expires = None
+                        self.bans[ip].comment = f"sysspectogram:{ip}:permanent"
+                        continue
+                except ValueError:
+                    pass
             self.unban_ip(ip)
         self.expire_kirk_isolate()
         self.expire_shield_ports()

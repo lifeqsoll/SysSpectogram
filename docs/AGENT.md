@@ -14,6 +14,8 @@ Optional **eBPF** mode: `execve` / `openat` / module via clang BPF + Aya. See [E
 | New processes | new PID ≈ exec + optional eBPF `execve` |
 | Kernel modules | `/proc/modules` delta + optional eBPF module probes |
 | Unexpected root | same `/proc` walk → `agent_unexpected_root` ([ROOT_WATCH.md](ROOT_WATCH.md)) |
+| Outgoing TCP | optional `/proc/net/tcp*` + process fd inode mapping → `agent_network_snapshot` |
+| Connect attempts | optional eBPF `sys_enter_connect` → `agent_ebpf_connect` (`mode: ebpf`) |
 | FIM | sha256 poll (`--fim`); baseline at `state/fim-baseline.json` (default on `lite`) |
 | Auth | HMAC + PEERCRED + PID allowlist + exe seal ([AGENT_PROTECT.md](AGENT_PROTECT.md)) |
 
@@ -97,19 +99,54 @@ cargo build --release
 
 Telegram AGENT / ROOT alerts include **Kill** / feedback buttons (after console `/unlock`).
 
+The optional network sensor compares bounded procfs TCP snapshots, initially
+establishes a baseline, and reports only newly observed `ESTABLISHED` or
+`SYN_SENT` sockets outside loopback/unspecified/multicast addresses. It emits at
+most 20 connection metadata rows per alert. Process attribution uses socket
+inode links under `/proc/<pid>/fd`; hidepid and permission limits can leave
+connections unattributed. The procfs sensor does not see UDP, packets, DNS names, closed
+connections between snapshots, or failed connection attempts that never remain
+in `SYN_SENT`. It runs without eBPF and is disabled by default. When the agent
+runs with `mode: ebpf`, an optional `sys_enter_connect` tracepoint reports
+IPv4/IPv6 destination metadata when `connect(2)` is called, including attempts
+that later fail. It does not inspect payloads or confirm connection success;
+attach is best-effort and the procfs sensor remains available independently.
+Existing Python `watch-perimeter` remains active independently.
+
 ## Alert JSON (`schema: sysspectogram.agent.v1`)
 
 Rules include: `agent_open_sensitive`, `agent_exec_burst`, `agent_connect_burst`,
+`agent_network_snapshot` (optional, userspace procfs only),
+`agent_ebpf_connect` (optional, eBPF connect-call metadata),
 `agent_module_load`, `agent_fim_*`, `agent_ebpf_*`, `agent_unexpected_root`,
 `agent_kirk_*` (module hide, symbol drift, clean_shutdown, agent/guard down, …).
 
 Critical kirk + `agent_unexpected_root` require HMAC when `require_hmac: true`.
+
+New `agent.v1` alerts include `event_id`, `source`, `source_quality`
+(`direct`, `sampled`, `inferred`, `derived`, or `unknown`) and
+`timestamp_source: agent_emit_time`. The source-quality label describes how
+the observation was produced; it is diagnostic metadata, not an authorization
+or trust decision. `ts` is the userspace alert emission time, not a claimed
+kernel occurrence time. Older alerts without these fields are still accepted.
+New alerts include the legacy v1 `hmac` and an `hmac_v2` signature that binds
+all four provenance values. New guards require `hmac_v2`
+when provenance is present; older guards can continue verifying the v1
+signature. Legacy alerts without provenance continue to use the v1 form.
 
 ## Metrics JSON (`schema: sysspectogram.metrics.v1`)
 
 ```json
 {"schema":"sysspectogram.metrics.v1","kind":"metrics","cpu_percent":12.0,"mem_percent":40.0}
 ```
+
+Newer agents add `feature_order`, `host_features`, `unavailable_features`,
+and `skipped_features` to the same message. The order follows the Python metrics
+columns without `timestamp`; values are finite numbers or `null`. The null list
+must match unavailable values, while skipped names mark a deliberately stale
+sample such as TCP state between its five-sample refreshes. The bridge accepts
+older messages without these fields. Shadow mode can compare these values, but
+the Python collector remains the only CSV and ML source until parity is measured.
 
 ## Config
 
@@ -119,6 +156,11 @@ agent:
   auto_start: true
   mode: userspace   # or ebpf (attach needs root)
   metrics: true
+  metrics_shadow: false # compare time-adjacent CPU/memory/network for diagnostics
+  metrics_history: 60   # in-memory Rust sample history, clamped to 1..300
+  network_sensor:
+    enabled: false      # best-effort procfs socket attribution; no eBPF connect hook
+    interval_sec: 15    # bounded scan interval, clamped to 10..300
   socket: null      # null → $XDG_RUNTIME_DIR/sysspectogram-agent.sock (0600)
   require_hmac: true
   require_same_uid: true
@@ -127,6 +169,18 @@ agent:
   root_learn_sec: 300
   cooldown_sec: 60
 ```
+
+The live web snapshot reports metrics-stream health (`disabled`, `awaiting`,
+`healthy`, or `stale`), last sample age, received/invalid/rate-limited counts,
+sample interval, callback time, and bounded shadow matching/loss counters. When
+the Prometheus exporter is enabled, the same values are exported as
+`sysspectogram_agent_metrics_*` and `sysspectogram_agent_shadow_*` gauges.
+
+Rust agent alerts from root process monitoring include optional `boot_id` and
+`process_start_time_ticks` fields when `/proc` provides them. The tick value is
+Linux `/proc/<pid>/stat` field 22 (clock ticks since boot); older alert records
+remain valid without either field. These values stay in the local alert event
+metadata and are not added to Telegram text.
 
 ## systemd
 

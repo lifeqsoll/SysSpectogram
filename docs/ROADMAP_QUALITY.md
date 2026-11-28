@@ -3,7 +3,7 @@
 Single forward plan. Goal: credible, honest, installable Linux VPS / host defense —
 not a “rootkit killer” marketing claim.
 
-**Status:** **v1.5.0** current ([RELEASE_v1.5.0.md](RELEASE_v1.5.0.md), [CHANGELOG](../CHANGELOG.md)). Friend path, guard-core live rules/risk, ONNX-prefer (metrics-only without artifacts), Telegram `/notify`, musl agent eBPF-on-by-default. Host ML remains experimental — gate with [EVAL.md](EVAL.md). Earlier milestones: [RELEASE_v1.4.0.md](RELEASE_v1.4.0.md) · [RELEASE_v1.1.1.md](RELEASE_v1.1.1.md) · [RELEASE_v1.0.0.md](RELEASE_v1.0.0.md).
+**Status:** **v1.6.0** current ([RELEASE_v1.6.0.md](RELEASE_v1.6.0.md), [CHANGELOG](../CHANGELOG.md)). The release adds bounded Rust/Python metrics shadowing, normalized event provenance, optional connect telemetry, and opt-in incident evidence. Host ML remains experimental and Python remains the inference path — gate model changes with [EVAL.md](EVAL.md). Earlier milestones: [RELEASE_v1.5.0.md](RELEASE_v1.5.0.md) · [RELEASE_v1.4.0.md](RELEASE_v1.4.0.md) · [RELEASE_v1.1.1.md](RELEASE_v1.1.1.md) · [RELEASE_v1.0.0.md](RELEASE_v1.0.0.md).
 
 ---
 

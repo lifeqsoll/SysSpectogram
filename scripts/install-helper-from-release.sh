@@ -2,7 +2,7 @@
 # Install privileged helper from a GitHub Release (no local git / cargo).
 #
 # Prefer the signed release asset (raw.githubusercontent skips .minisig — do not use it):
-#   TAG=v1.5.0
+#   TAG=v1.6.0
 #   curl -fsSL -O "https://github.com/lifeqsoll/SysSpectogram/releases/download/${TAG}/install-helper-from-release.sh"
 #   curl -fsSL -O "https://github.com/lifeqsoll/SysSpectogram/releases/download/${TAG}/install-helper-from-release.sh.minisig"
 #   minisign -Vm install-helper-from-release.sh -P 'RWQpTS7f641bPCuKPgJc2mbA/oBkH2Yen4gN1JTofbwvyfbS6yYmLD8F'
@@ -12,7 +12,7 @@
 # Env: SYSSPECTOGRAM_DEV=1 + SYSSPECTOGRAM_GITHUB_REPO to allow a non-default repo
 set -euo pipefail
 
-TAG="${1:-v1.5.0}"
+TAG="${1:-v1.6.0}"
 [[ "${TAG}" == v* ]] || TAG="v${TAG}"
 
 REPO="lifeqsoll/SysSpectogram"
@@ -171,6 +171,7 @@ tgz, dest = sys.argv[1], Path(sys.argv[2])
 allowed = {
     "packaging/helper/sysspectogram-helper.service",
     "packaging/helper/sysusers.conf",
+    "packaging/helper/sysspectogram-ban-state.conf",
     "packaging/polkit/org.sysspectogram.helper.policy",
     "scripts/install-helper-from-release.sh",
 }
@@ -204,8 +205,9 @@ PY
 UNIT="${PACK_DIR}/packaging/helper/sysspectogram-helper.service"
 POLICY="${PACK_DIR}/packaging/polkit/org.sysspectogram.helper.policy"
 SYSUSERS="${PACK_DIR}/packaging/helper/sysusers.conf"
-if [[ ! -f "${UNIT}" || ! -f "${POLICY}" || ! -f "${SYSUSERS}" ]]; then
-  echo "packaging.tgz missing unit/policy/sysusers" >&2
+TMPFILES="${PACK_DIR}/packaging/helper/sysspectogram-ban-state.conf"
+if [[ ! -f "${UNIT}" || ! -f "${POLICY}" || ! -f "${SYSUSERS}" || ! -f "${TMPFILES}" ]]; then
+  echo "packaging.tgz missing unit/policy/sysusers/tmpfiles" >&2
   exit 1
 fi
 
@@ -215,11 +217,13 @@ install -Dm755 "${BIN}" /usr/lib/sysspectogram/sysspectogram-helper
 install -Dm644 "${UNIT}" /etc/systemd/system/sysspectogram-helper.service
 install -Dm644 "${POLICY}" /usr/share/polkit-1/actions/org.sysspectogram.helper.policy
 install -Dm644 "${SYSUSERS}" /usr/lib/sysusers.d/sysspectogram.conf
+install -Dm644 "${TMPFILES}" /usr/lib/tmpfiles.d/sysspectogram-ban-state.conf
 install -Dm644 "${PUB_PATH}" /usr/share/sysspectogram/minisign.pub
 
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers /usr/lib/sysusers.d/sysspectogram.conf
 fi
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/sysspectogram-ban-state.conf
 systemctl daemon-reload
 systemctl enable sysspectogram-helper.service
 systemctl restart sysspectogram-helper.service

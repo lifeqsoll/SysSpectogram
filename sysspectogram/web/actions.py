@@ -108,10 +108,14 @@ class WebControllers:
             ip = parse_ban_ip(payload.get("ip") or "")
             # Accept ttl_sec (fleet) or legacy ttl. Permanent only via explicit perm.
             ttl = payload.get("ttl_sec", payload.get("ttl", 3600))
-            if ttl in (None, ""):
+            permanent = payload.get("permanent") is True
+            if ttl == "":
                 ttl_f: float | None = 3600.0
+            elif ttl is None:
+                ttl_f = 3600.0
             elif ttl in ("perm", "permanent"):
                 ttl_f = None
+                permanent = True
             else:
                 try:
                     ttl_f = float(ttl)
@@ -119,7 +123,10 @@ class WebControllers:
                     raise ValueError(f"invalid ttl: {ttl!r}") from exc
                 if not math.isfinite(ttl_f) or ttl_f <= 0:
                     raise ValueError(f"ttl must be positive and finite, got {ttl!r}")
-            return self.nft.ban_ip(ip, ttl_sec=ttl_f, dry_run=self.dry_run)
+            ban_kwargs = {"ttl_sec": ttl_f, "dry_run": self.dry_run, "allow_active_ssh": True}
+            if permanent:
+                ban_kwargs["permanent"] = True
+            return self.nft.ban_ip(ip, **ban_kwargs)
         if action == "unban":
             from sysspectogram.net_ip import parse_ban_ip
 

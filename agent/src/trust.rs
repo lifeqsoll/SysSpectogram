@@ -105,8 +105,7 @@ pub fn collect_trusted_tree(
 }
 
 fn expand_descendants(mut trusted: HashSet<u32>, nonroot_roots: &HashSet<u32>) -> HashSet<u32> {
-    let mut children: std::collections::HashMap<u32, Vec<u32>> =
-        std::collections::HashMap::new();
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
     let Ok(rd) = fs::read_dir("/proc") else {
         return trusted;
     };
@@ -155,7 +154,10 @@ fn exe_matches_self(exe: &str) -> bool {
 }
 
 fn looks_like_guard(pid: u32, exe: &str) -> bool {
-    let base = Path::new(exe).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let base = Path::new(exe)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
     let pythonish = base.starts_with("python");
     if !pythonish && !exe.contains("sysspectogram") {
         // Accept a sealed native guard binary path if ever shipped.
@@ -287,8 +289,8 @@ pub fn kill_alert_severity(sig: u32) -> Option<&'static str> {
     match sig {
         0 => None,
         17 | 18 | 23 | 28 => Some("low"),
-        1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 19 | 20
-        | 21 | 22 | 24 | 25 | 26 | 27 | 29 | 30 | 31 => Some("critical"),
+        1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 19 | 20 | 21
+        | 22 | 24 | 25 | 26 | 27 | 29 | 30 | 31 => Some("critical"),
         n if n >= 34 => Some("critical"),
         _ => Some("low"),
     }

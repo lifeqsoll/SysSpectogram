@@ -56,12 +56,7 @@ fn call_helper(path: &Path, op: &str, args: Value, timeout_ms: u64) -> Result<Va
 }
 
 /// Request `ban.add` through the helper. Dry-run never contacts the socket.
-pub fn ban_via_helper(
-    ip: &str,
-    ttl_sec: i64,
-    dry_run: bool,
-    socket: Option<&Path>,
-) -> String {
+pub fn ban_via_helper(ip: &str, ttl_sec: i64, dry_run: bool, socket: Option<&Path>) -> String {
     if dry_run {
         return format!("dry-run ban {ip} ttl={ttl_sec} backend=helper");
     }

@@ -8,6 +8,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
+from email.utils import format_datetime
 import json
 import re
 import sys
@@ -19,6 +21,8 @@ OUR_CARGO_LOCK_PACKAGES = (
     "sysspectogram-control-center",
     "sysspectogram-fleet-center",
     "sysspectogram-agent",
+    "sysspectogram-common",
+    "sysspectogram-guard-core",
     "sysspectogram-helper",
 )
 
@@ -64,24 +68,39 @@ def _set_package_lock(path: Path, version: str) -> None:
     print(f"ok {path.relative_to(ROOT)}")
 
 
+def _debian_release_entry(version: str, release_date: str) -> str:
+    """Return a generic changelog stub; release-specific notes belong in the stanza."""
+    return (
+        f"sysspectogram ({version}-1) unstable; urgency=medium\n"
+        f"\n"
+        f"  * Update package metadata and release version to {version}.\n"
+        f"\n"
+        f" -- SysSpectogram <noreply@sysspectogram.local>  {release_date}\n"
+        f"\n"
+    )
+
+
 def bump(old: str, new: str) -> None:
     if not re.fullmatch(r"\d+\.\d+\.\d+", new):
         raise SystemExit(f"bad version: {new}")
 
-    _sub_file(ROOT / "pyproject.toml", rf'(?m)^version = "{re.escape(old)}"', f'version = "{new}"', count=1)
+    _sub_file(ROOT / "pyproject.toml", r'(?m)^version = "[^"]+"', f'version = "{new}"', count=1)
     _sub_file(
         ROOT / "sysspectogram" / "__init__.py",
-        rf'__version__\s*=\s*"{re.escape(old)}"',
+        r'__version__\s*=\s*"[^"]+"',
         f'__version__ = "{new}"',
         count=1,
     )
     for rel in (
         "control-center/src-tauri/Cargo.toml",
         "agent/Cargo.toml",
+        "agent/common/Cargo.toml",
+        "agent/ebpf/Cargo.toml",
+        "guard-core/Cargo.toml",
         "helper/Cargo.toml",
         "fleet-center/src-tauri/Cargo.toml",
     ):
-        _sub_file(ROOT / rel, rf'(?m)^version = "{re.escape(old)}"', f'version = "{new}"', count=1)
+        _sub_file(ROOT / rel, r'(?m)^version = "[^"]+"', f'version = "{new}"', count=1)
 
     _set_json_version(ROOT / "control-center" / "package.json", new)
     _set_json_version(ROOT / "fleet-center" / "package.json", new)
@@ -93,14 +112,8 @@ def bump(old: str, new: str) -> None:
     chg = ROOT / "packaging" / "debian" / "changelog"
     text = chg.read_text(encoding="utf-8")
     if f"sysspectogram ({new}-1)" not in text:
-        entry = (
-            f"sysspectogram ({new}-1) unstable; urgency=medium\n"
-            f"\n"
-            f"  * Release {new}.\n"
-            f"\n"
-            f" -- SysSpectogram <noreply@sysspectogram.local>  Mon, 26 Oct 2026 23:30:00 +0300\n"
-            f"\n"
-        )
+        release_date = format_datetime(datetime.now().astimezone())
+        entry = _debian_release_entry(new, release_date)
         chg.write_text(entry + text, encoding="utf-8")
         print(f"ok packaging/debian/changelog")
 
@@ -108,6 +121,7 @@ def bump(old: str, new: str) -> None:
         ROOT / "control-center" / "src-tauri" / "Cargo.lock",
         ROOT / "fleet-center" / "src-tauri" / "Cargo.lock",
         ROOT / "agent" / "Cargo.lock",
+        ROOT / "guard-core" / "Cargo.lock",
         ROOT / "helper" / "Cargo.lock",
     ):
         if lock.is_file():

@@ -14,7 +14,7 @@ class _Nft:
     def list_bans(self):
         return []
 
-    def ban_ip(self, ip, ttl_sec=None, dry_run=True):
+    def ban_ip(self, ip, ttl_sec=None, dry_run=True, *, allow_active_ssh=False):
         return f"ban {ip} dry_run={dry_run}"
 
 

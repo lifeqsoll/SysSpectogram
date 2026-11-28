@@ -192,7 +192,13 @@ mod tests {
 
     #[test]
     fn kirk_override() {
-        let r = apply_kirk_override(0.1, Some("agent_kirk_pid_hide"), Some("critical"), 0.7, 0.05);
+        let r = apply_kirk_override(
+            0.1,
+            Some("agent_kirk_pid_hide"),
+            Some("critical"),
+            0.7,
+            0.05,
+        );
         assert!(r >= 0.75);
     }
 }

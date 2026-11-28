@@ -119,13 +119,16 @@ fn query_with_conn(
         "SELECT ts, value, value, value, 1 FROM raw WHERE metric = ?1 AND ts >= ?2 ORDER BY ts"
             .to_string()
     } else {
-        format!("SELECT ts, avg, min, max, n FROM {table} WHERE metric = ?1 AND ts >= ?2 ORDER BY ts")
+        format!(
+            "SELECT ts, avg, min, max, n FROM {table} WHERE metric = ?1 AND ts >= ?2 ORDER BY ts"
+        )
     };
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![metric, start], map)
         .map_err(|e| e.to_string())?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
 }
 
 /// One SQLite open for many metrics (Charts poll path).
@@ -205,7 +208,8 @@ pub fn metrics(path: &Path) -> Result<Vec<String>, String> {
     let rows = stmt
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
 }
 
 /// Points with `ts > after_ts` within the range window (for incremental chart tail).

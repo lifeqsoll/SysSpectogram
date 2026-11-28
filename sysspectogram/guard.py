@@ -6,6 +6,7 @@ import math
 import os
 import signal
 import socket
+import subprocess
 import threading
 import time
 from collections import deque
@@ -18,6 +19,7 @@ from sysspectogram.audit.processes import list_top_processes
 from sysspectogram.audit.report import append_jsonl
 from sysspectogram.collect.daemon import CollectDaemon
 from sysspectogram.collect.metrics import MetricsCollector
+from sysspectogram.collect.shadow import MetricsShadow, record_python_sample
 from sysspectogram.config import ROOT, state_root
 from sysspectogram.explain.templates import explain_host_anomaly
 from sysspectogram.ml.calibration import CalibrationState, detect_drift, feature_attribution
@@ -82,6 +84,90 @@ def _ebpf_path_benign(path: str) -> bool:
         "/tmp/.mount_",
     )
     return any(m in path for m in markers)
+
+
+def _agent_alert_warrants_telegram(rule_id: str, score: float, threshold: float) -> bool:
+    """Keep routine telemetry quiet while retaining score-elevated notifications."""
+    quiet_unless_hot = {
+        "agent_path_watch",
+        "agent_ebpf_execve",
+        "agent_ebpf_openat",
+        "agent_ebpf",
+        "agent_ebpf_connect",
+        "agent_network_snapshot",
+        "agent_connect_burst",
+    }
+    return rule_id not in quiet_unless_hot or score >= threshold
+
+
+def _agent_alert_mirror_record(alert) -> dict:
+    """Keep correlation identity and attribution when mirroring agent JSONL."""
+    return {
+        "schema": "sysspectogram.agent.v1",
+        "kind": str(getattr(alert, "kind", "agent") or "agent"),
+        "type": "agent",
+        "rule_id": str(alert.rule_id),
+        "severity": str(alert.severity),
+        "message": str(alert.message),
+        "host_id": str(getattr(alert, "host_id", "") or ""),
+        "ts": float(alert.ts),
+        "pid": alert.pid,
+        "ppid": alert.ppid,
+        "boot_id": alert.boot_id,
+        "process_start_time_ticks": alert.process_start_time_ticks,
+        "comm": alert.comm,
+        "path": alert.path,
+        "event_id": alert.event_id,
+        "source": alert.source,
+        "source_quality": alert.source_quality,
+        "timestamp_source": alert.timestamp_source,
+        "extras": dict(alert.extras or {}),
+    }
+
+
+def _agent_metrics_history_args(agent_cfg: dict, advertised_help: str) -> list[str]:
+    """Pass the optional history flag only when a non-default value is supported."""
+    if not bool(agent_cfg.get("metrics", True)):
+        return []
+    try:
+        history = int(agent_cfg.get("metrics_history", 60))
+    except (TypeError, ValueError, OverflowError):
+        history = 60
+    if history == 60 or "--metrics-history" not in advertised_help:
+        return []
+    return ["--metrics-history", str(history)]
+
+
+def _agent_metrics_history_support(bin_path: str | Path) -> str:
+    """Return agent help text, or empty when the optional capability probe fails."""
+    try:
+        proc = subprocess.run(
+            [str(bin_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (proc.stdout or "") + "\n" + (proc.stderr or "")
+
+
+def _agent_network_sensor_args(network_cfg: dict, advertised_help: str) -> list[str]:
+    """Pass network sensor flags only to agents that advertise both options."""
+    if not isinstance(network_cfg, dict) or not bool(network_cfg.get("enabled", False)):
+        return []
+    if not all(
+        option in advertised_help
+        for option in ("--network-sensor", "--network-interval-sec")
+    ):
+        return []
+    try:
+        interval = int(network_cfg.get("interval_sec", 15))
+    except (TypeError, ValueError, OverflowError):
+        interval = 15
+    interval = max(1, min(interval, 3600))
+    return ["--network-sensor", "--network-interval-sec", str(interval)]
 
 
 def _benign_sudo_sudoers(comm: str | None, path: str | None) -> bool:
@@ -1077,6 +1163,7 @@ def run_guard(
 
                 def on_metrics(row: dict) -> None:
                     nonlocal last_print
+                    compare_agent_metrics(row)
                     row = _apply_guard_core(row)
                     if stop.is_set():
                         raise KeyboardInterrupt
@@ -1155,6 +1242,7 @@ def run_guard(
 
             def on_metrics_fb(row: dict) -> None:
                 nonlocal last_print
+                compare_agent_metrics(row)
                 row = _apply_guard_core(row)
                 if stop.is_set():
                     raise KeyboardInterrupt
@@ -1238,6 +1326,7 @@ def run_guard(
         _lite = str((config.get("load_profile") or "")).lower() == "lite"
         proc_track = ProcessCpuTracker(maxlen=24 if _lite else 120, top_k=8)
         proc_track.warm()
+        buf_timestamps: deque[float] = deque(maxlen=infer.window_size)
         try:
             from sysspectogram.viz.snapshot import set_alert_proc_tracker
 
@@ -1262,6 +1351,7 @@ def run_guard(
 
         def on_sample(row: dict) -> None:
             nonlocal last_alert, last_infer, last_drift_notify
+            compare_agent_metrics(row)
             row = _apply_guard_core(row)
             if stop.is_set():
                 raise KeyboardInterrupt
@@ -1278,6 +1368,10 @@ def run_guard(
                 pass
             slim = {c: float(row.get(c, 0.0)) for c in columns}
             buf.append(slim)
+            try:
+                buf_timestamps.append(float(row.get("timestamp") or time.time()))
+            except (TypeError, ValueError):
+                buf_timestamps.append(time.time())
             GLOBAL_BUS.push_sample(
                 cpu=float(row.get("cpu_percent") or 0.0),
                 mem=float(row.get("mem_percent") or 0.0),
@@ -1664,7 +1758,9 @@ def run_guard(
                     except Exception as exc:
                         console.print(f"[yellow]kirk host-risk isolate failed[/] {exc}")
             if bot is not None:
-                proc_mat, proc_labels = proc_track.matrix(top_k=8)
+                proc_mat, proc_labels, proc_timestamps = proc_track.matrix_snapshot_for_window(
+                    None, None, top_k=8
+                )
 
                 def _render_png() -> bytes | None:
                     from sysspectogram.viz.render_cache import render_debounced
@@ -1677,6 +1773,8 @@ def run_guard(
                             proc_labels=proc_labels,
                             title=f"[{host_id}] metrics",
                             score=pred.score,
+                            metric_timestamps=list(buf_timestamps),
+                            process_timestamps=proc_timestamps,
                         )
                         if out is None:
                             try:
@@ -1903,6 +2001,119 @@ def run_guard(
     agent_listener = None
     agent_proc = None
     agent_cfg = config.get("agent") or {}
+    metrics_shadow = MetricsShadow() if agent_cfg.get("metrics_shadow") else None
+    agent_metrics_enabled = bool(agent_cfg.get("enabled", False)) and bool(
+        agent_cfg.get("metrics", True)
+    )
+    agent_runtime = {
+        "received": 0,
+        "invalid": 0,
+        "rate_limited": 0,
+        "last_sample_ts": None,
+        "previous_sample_ts": None,
+        "sample_interval_ms": None,
+        "callback_ms": None,
+    }
+
+    def update_agent_runtime() -> None:
+        if metrics_shadow is None:
+            shadow = {
+                "matches": 0,
+                "comparable": 0,
+                "incomplete": 0,
+                "expired": 0,
+                "dropped": 0,
+                "pending": 0,
+                "restarts": 0,
+                "invalid": 0,
+            }
+        else:
+            shadow = {
+                "matches": metrics_shadow.match_count,
+                "comparable": metrics_shadow.comparable_pairs,
+                "incomplete": metrics_shadow.incomplete_pairs,
+                "expired": metrics_shadow.expired_python + metrics_shadow.expired_agent,
+                "dropped": metrics_shadow.dropped_python + metrics_shadow.dropped_agent,
+                "pending": metrics_shadow.pending_python + metrics_shadow.pending_agent,
+                "restarts": metrics_shadow.agent_restarts,
+                "invalid": metrics_shadow.invalid_samples,
+            }
+        stale_after = max(3.0, float(agent_cfg.get("metrics_ms", 1000)) / 1000.0 * 3.0)
+        GLOBAL_BUS.set_agent_runtime(
+            enabled=agent_metrics_enabled,
+            last_sample_ts=agent_runtime["last_sample_ts"],
+            received=agent_runtime["received"],
+            invalid=agent_runtime["invalid"],
+            rate_limited=agent_runtime["rate_limited"],
+            shadow_enabled=metrics_shadow is not None,
+            sample_interval_ms=agent_runtime["sample_interval_ms"],
+            callback_ms=agent_runtime["callback_ms"],
+            shadow=shadow,
+            stale_after_seconds=stale_after,
+        )
+        if prom_enabled:
+            try:
+                from sysspectogram.metrics_prom import GLOBAL_PROM
+
+                now = time.time()
+                last_sample = agent_runtime["last_sample_ts"]
+                age = max(0.0, now - last_sample) if last_sample is not None else 0.0
+                labels = {"host": host_id}
+                values = {
+                    "sysspectogram_agent_metrics_up": float(
+                        agent_metrics_enabled and last_sample is not None and age <= stale_after
+                    ),
+                    "sysspectogram_agent_metrics_age_seconds": age,
+                    "sysspectogram_agent_metrics_received": float(agent_runtime["received"]),
+                    "sysspectogram_agent_metrics_invalid": float(agent_runtime["invalid"]),
+                    "sysspectogram_agent_metrics_rate_limited": float(agent_runtime["rate_limited"]),
+                    "sysspectogram_agent_metrics_interval_ms": float(agent_runtime["sample_interval_ms"] or 0.0),
+                    "sysspectogram_agent_metrics_callback_ms": float(agent_runtime["callback_ms"] or 0.0),
+                    "sysspectogram_agent_shadow_matches": float(shadow["matches"]),
+                    "sysspectogram_agent_shadow_comparable": float(shadow["comparable"]),
+                    "sysspectogram_agent_shadow_incomplete": float(shadow["incomplete"]),
+                    "sysspectogram_agent_shadow_expired": float(shadow["expired"]),
+                    "sysspectogram_agent_shadow_dropped": float(shadow["dropped"]),
+                    "sysspectogram_agent_shadow_pending": float(shadow["pending"]),
+                    "sysspectogram_agent_shadow_restarts": float(shadow["restarts"]),
+                    "sysspectogram_agent_shadow_invalid": float(shadow["invalid"]),
+                }
+                for name, value in values.items():
+                    GLOBAL_PROM.set_gauge(name, value, labels=labels)
+            except Exception:
+                pass
+
+    update_agent_runtime()
+
+    def compare_agent_metrics(row: dict) -> None:
+        record_python_sample(metrics_shadow, row, report_metrics_shadow_match)
+        update_agent_runtime()
+
+    def report_metrics_shadow_match(matched: dict) -> None:
+        count = metrics_shadow.match_count if metrics_shadow is not None else 0
+        if count and count % 10 == 0:
+            deltas = matched.get("deltas", {})
+            feature_errors = ",".join(
+                f"{name}:{float(delta):+.3g}" for name, delta in deltas.items()
+            ) or "none"
+            skipped = ",".join(matched.get("skipped_features", ())) or "none"
+            console.print(
+                "[dim]agent metrics shadow[/] "
+                f"matched={count} comparable={metrics_shadow.comparable_pairs} "
+                f"incomplete={metrics_shadow.incomplete_pairs} "
+                f"skew={matched.get('skew_seconds', float('nan')):+.3f}s "
+                f"cpu_delta={deltas.get('cpu_percent', float('nan')):+.2f} "
+                f"mem_delta={deltas.get('mem_percent', float('nan')):+.2f} "
+                f"net_tx_delta={deltas.get('net_bytes_sent_per_s', float('nan')):+.1f}B/s "
+                f"feature_deltas={feature_errors} skipped={skipped} "
+                f"field_counts={metrics_shadow.compared_fields} "
+                f"skip_counts={metrics_shadow.skipped_feature_counts} "
+                f"pending={metrics_shadow.pending_python}/{metrics_shadow.pending_agent} "
+                f"expired={metrics_shadow.expired_python}/{metrics_shadow.expired_agent} "
+                f"evicted={metrics_shadow.dropped_python}/{metrics_shadow.dropped_agent} "
+                f"invalid={metrics_shadow.invalid_samples} restarts={metrics_shadow.agent_restarts}"
+            )
+
     fim_cfg_early = dict(agent_cfg.get("fim") or {})
     fim_confirm = ConfirmStreak(
         need=int(fim_cfg_early.get("confirm_streak", 2)),
@@ -1973,7 +2184,12 @@ def run_guard(
                         body=str(alert.message),
                         kind="agent",
                         rule_id=alert.rule_id,
-                        extras={},
+                        extras={
+                            "event_id": alert.event_id,
+                            "source": alert.source,
+                            "source_quality": alert.source_quality,
+                            "timestamp_source": alert.timestamp_source,
+                        },
                     )
                 )
                 return
@@ -2108,15 +2324,9 @@ def run_guard(
                         console.print(f"[yellow]kirk isolate failed[/] {exc}")
 
             # Telegram: default quiet. Only push high-signal rules, or when IF is hot.
-            quiet_unless_hot = {
-                "agent_path_watch",
-                "agent_ebpf_execve",
-                "agent_ebpf_openat",
-                "agent_ebpf",
-            }
-            notify_tg = True
-            if alert.rule_id in quiet_unless_hot and ascore < agent_score_threshold:
-                notify_tg = False
+            notify_tg = _agent_alert_warrants_telegram(
+                str(alert.rule_id), float(ascore), float(agent_score_threshold)
+            )
             # FIM: require confirm streak before TG (noise control)
             if str(alert.rule_id).startswith("agent_fim_"):
                 fkey = f"{alert.rule_id}:{getattr(alert, 'path', '') or ''}"
@@ -2166,6 +2376,12 @@ def run_guard(
                 {
                     "pid": alert.pid,
                     "ppid": alert.ppid,
+                    "boot_id": alert.boot_id,
+                    "process_start_time_ticks": alert.process_start_time_ticks,
+                    "event_id": alert.event_id,
+                    "source": alert.source,
+                    "source_quality": alert.source_quality,
+                    "timestamp_source": alert.timestamp_source,
                     "comm": alert.comm,
                     "path": alert.path,
                     "agent_score": ascore,
@@ -2195,15 +2411,7 @@ def run_guard(
                 try:
                     append_jsonl(
                         _resolve(jsonl_out or per_cfg.get("jsonl_out", "reports/perimeter.jsonl")),
-                        {
-                            "type": "agent",
-                            "rule_id": alert.rule_id,
-                            "severity": alert.severity,
-                            "message": alert.message,
-                            "pid": alert.pid,
-                            "path": alert.path,
-                            "ts": alert.ts,
-                        },
+                        _agent_alert_mirror_record(alert),
                     )
                 except Exception:
                     pass
@@ -2270,14 +2478,45 @@ def run_guard(
                         "message": alert.message,
                         "pid": alert.pid,
                         "path": alert.path,
+                        "event_id": alert.event_id,
+                        "source": alert.source,
+                        "source_quality": alert.source_quality,
+                        "timestamp_source": alert.timestamp_source,
                     },
                     secret=siem_cfg.get("webhook_secret"),
                 )
             _ = pa
 
         def on_agent_metrics(sample) -> None:
+            callback_started = time.perf_counter()
             # Phase 2: feed live web from Rust hot path (ML still uses Python collector).
-            last_agent_seen["ts"] = time.time()
+            received_at = time.time()
+            last_agent_seen["ts"] = received_at
+            previous = agent_runtime["last_sample_ts"]
+            agent_runtime["previous_sample_ts"] = previous
+            agent_runtime["last_sample_ts"] = received_at
+            agent_runtime["received"] += 1
+            if previous is not None:
+                agent_runtime["sample_interval_ms"] = max(0.0, (received_at - previous) * 1000.0)
+            if metrics_shadow is not None:
+                matched = metrics_shadow.add_agent(
+                    {
+                        "ts": sample.ts,
+                        "agent_instance_id": sample.agent_instance_id,
+                        "cpu_percent": sample.cpu_percent,
+                        "mem_percent": sample.mem_percent,
+                        "net_packets_sent_per_s": sample.net_packets_sent_per_s,
+                        "net_packets_recv_per_s": sample.net_packets_recv_per_s,
+                        "net_bytes_sent_per_s": sample.net_bytes_sent_per_s,
+                        "net_bytes_recv_per_s": sample.net_bytes_recv_per_s,
+                        "feature_order": sample.feature_order,
+                        "host_features": sample.host_features,
+                        "unavailable_features": sample.unavailable_features,
+                        "skipped_features": sample.skipped_features,
+                    }
+                )
+                if matched is not None:
+                    report_metrics_shadow_match(matched)
             try:
                 GLOBAL_BUS.push_sample(
                     cpu=float(sample.cpu_percent),
@@ -2287,6 +2526,22 @@ def run_guard(
                 )
             except Exception:
                 pass
+            agent_runtime["callback_ms"] = max(
+                0.0, (time.perf_counter() - callback_started) * 1000.0
+            )
+            update_agent_runtime()
+
+        def on_agent_metrics_error(_reason: str) -> None:
+            agent_runtime["invalid"] += 1
+            update_agent_runtime()
+
+        def on_agent_metrics_drop(_reason: str) -> None:
+            agent_runtime["rate_limited"] += 1
+            update_agent_runtime()
+
+        def on_agent_alert_error(_reason: str) -> None:
+            agent_runtime["invalid"] += 1
+            update_agent_runtime()
 
         vmi_source = None
         vmi_cv_state = None
@@ -2331,8 +2586,12 @@ def run_guard(
             on_alert=on_agent_alert,
             on_pids=on_agent_pids if kirk_cfg.get("vmi") else None,
             on_metrics=on_agent_metrics if bool(agent_cfg.get("metrics", True)) else None,
+            on_metrics_error=on_agent_metrics_error,
+            on_metrics_drop=on_agent_metrics_drop,
+            on_alert_error=on_agent_alert_error,
             cooldown_sec=float(agent_cfg.get("cooldown_sec", 60)),
             max_alerts_per_min=int(agent_cfg.get("max_alerts_per_min", 20)),
+            max_network_alerts_per_min=int(agent_cfg.get("max_network_alerts_per_min", 120)),
             require_same_uid=bool(agent_cfg.get("require_same_uid", True)),
             hmac_secret=hmac_secret,
             require_hmac_critical=bool(agent_cfg.get("require_hmac", True)),
@@ -2384,6 +2643,7 @@ def run_guard(
             agent_pidfile = _resolve(agent_cfg.get("pidfile", "state/agent.pid"))
             while not stop.is_set():
                 now = time.time()
+                update_agent_runtime()
                 if now < float(clean_shutdown_grace.get("until") or 0):
                     wait_stop(stop, 5.0)
                     continue
@@ -2529,8 +2789,36 @@ def run_guard(
                 ]
                 if agent_cfg.get("metrics", True):
                     cmd.extend(["--metrics-ms", str(int(agent_cfg.get("metrics_ms", 1000)))])
+                    try:
+                        configured_history = int(agent_cfg.get("metrics_history", 60))
+                    except (TypeError, ValueError, OverflowError):
+                        configured_history = 60
+                    history_help = (
+                        _agent_metrics_history_support(bin_path)
+                        if configured_history != 60
+                        else ""
+                    )
+                    history_args = _agent_metrics_history_args(agent_cfg, history_help)
+                    if history_args:
+                        cmd.extend(history_args)
+                    elif configured_history != 60:
+                        console.print(
+                            "[yellow]agent metrics[/] installed agent does not support "
+                            "--metrics-history; using its default history"
+                        )
                 else:
                     cmd.extend(["--metrics-ms", "0"])
+                network_cfg = agent_cfg.get("network_sensor") or {}
+                if isinstance(network_cfg, dict) and bool(network_cfg.get("enabled", False)):
+                    network_help = _agent_metrics_history_support(bin_path)
+                    network_args = _agent_network_sensor_args(network_cfg, network_help)
+                    if network_args:
+                        cmd.extend(network_args)
+                    else:
+                        console.print(
+                            "[yellow]agent network[/] installed agent does not support "
+                            "the network sensor flags; sensor remains disabled"
+                        )
                 if kirk_cfg.get("vmi"):
                     cmd.extend(["--pids-sec", str(int(kirk_cfg.get("vmi_pids_sec", 5)))])
                 fim_cfg = agent_cfg.get("fim") or {}

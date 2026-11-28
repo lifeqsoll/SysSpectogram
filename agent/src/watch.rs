@@ -46,7 +46,13 @@ impl PathWatcher {
         if let Ok(home) = std::env::var("HOME") {
             let ssh = PathBuf::from(home).join(".ssh");
             // watch individual key files if present; else the dir but we filter noise
-            for name in ["id_rsa", "id_ed25519", "id_ecdsa", "authorized_keys", "config"] {
+            for name in [
+                "id_rsa",
+                "id_ed25519",
+                "id_ecdsa",
+                "authorized_keys",
+                "config",
+            ] {
                 let f = ssh.join(name);
                 if f.exists() {
                     out.push(f);
@@ -140,5 +146,7 @@ fn is_alert_path(path: &str) -> bool {
         || path.contains("/var/spool/cron/")
         || path.ends_with("sshd_config")
         || (path.contains("/systemd/system/")
-            && (path.ends_with(".service") || path.ends_with(".timer") || path.ends_with(".socket")))
+            && (path.ends_with(".service")
+                || path.ends_with(".timer")
+                || path.ends_with(".socket")))
 }

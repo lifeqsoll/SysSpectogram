@@ -14,12 +14,14 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     import tomli as tomllib  # type: ignore[no-redef]
 
-OUR_LOCK_PACKAGES = {
-    "control-center/src-tauri/Cargo.lock": "sysspectogram-control-center",
-    "fleet-center/src-tauri/Cargo.lock": "sysspectogram-fleet-center",
-    "agent/Cargo.lock": "sysspectogram-agent",
-    "helper/Cargo.lock": "sysspectogram-helper",
-}
+OUR_LOCK_PACKAGES = (
+    ("control-center/src-tauri/Cargo.lock", "sysspectogram-control-center"),
+    ("fleet-center/src-tauri/Cargo.lock", "sysspectogram-fleet-center"),
+    ("agent/Cargo.lock", "sysspectogram-agent"),
+    ("agent/Cargo.lock", "sysspectogram-common"),
+    ("guard-core/Cargo.lock", "sysspectogram-guard-core"),
+    ("helper/Cargo.lock", "sysspectogram-helper"),
+)
 
 
 def _cargo_lock_pkg_version(text: str, name: str) -> str | None:
@@ -65,7 +67,14 @@ def main() -> int:
         print(f"debian/changelog missing ({expected}-1)", file=sys.stderr)
         return 1
 
-    for rel in ("agent/Cargo.toml", "helper/Cargo.toml", "fleet-center/src-tauri/Cargo.toml"):
+    for rel in (
+        "agent/Cargo.toml",
+        "agent/common/Cargo.toml",
+        "agent/ebpf/Cargo.toml",
+        "guard-core/Cargo.toml",
+        "helper/Cargo.toml",
+        "fleet-center/src-tauri/Cargo.toml",
+    ):
         cargo_txt = (root / rel).read_text(encoding="utf-8")
         cm2 = re.search(r'^version\s*=\s*"([^"]+)"', cargo_txt, re.M)
         if not cm2 or cm2.group(1) != expected:
@@ -82,7 +91,7 @@ def main() -> int:
         print(f"fleet-center tauri.conf.json version mismatch: want {expected}, got {fc_tauri.get('version')}", file=sys.stderr)
         return 1
 
-    for rel, name in OUR_LOCK_PACKAGES.items():
+    for rel, name in OUR_LOCK_PACKAGES:
         lock = root / rel
         if not lock.is_file():
             print(f"missing {rel}", file=sys.stderr)

@@ -49,17 +49,13 @@ mod tests {
 
     #[test]
     fn parses_failed_password() {
-        let ip = parse_auth_fail_ip(
-            "Failed password for root from 203.0.113.9 port 22 ssh2",
-        );
+        let ip = parse_auth_fail_ip("Failed password for root from 203.0.113.9 port 22 ssh2");
         assert_eq!(ip.as_deref(), Some("203.0.113.9"));
     }
 
     #[test]
     fn prefers_trailing_peer_on_injection() {
-        let ip = parse_auth_fail_ip(
-            "Invalid user x from 0.0.0.0/0 from 198.51.100.7 port 22 ssh2",
-        );
+        let ip = parse_auth_fail_ip("Invalid user x from 0.0.0.0/0 from 198.51.100.7 port 22 ssh2");
         // Slash stops the first token; second from wins.
         assert_eq!(ip.as_deref(), Some("198.51.100.7"));
     }

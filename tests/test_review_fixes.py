@@ -46,7 +46,8 @@ def test_nft_ban_unban_uses_named_set_elements():
             return 0, "table inet sysspectogram\n"
         return 0, ""
 
-    with patch.object(backend, "_run", side_effect=fake_run), patch(
+    from contextlib import nullcontext
+    with patch("sysspectogram.response.actions._shared_ban_state_lock", nullcontext), patch.object(backend, "_run", side_effect=fake_run), patch(
         "sysspectogram.response.actions.shutil.which", return_value="/usr/sbin/nft"
     ), patch("sysspectogram.response.actions.os.geteuid", return_value=0):
         msg = backend.ban_ip("203.0.113.9", ttl_sec=60)

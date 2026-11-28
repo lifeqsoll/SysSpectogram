@@ -23,12 +23,22 @@ def render_markdown(inc: Mapping[str, Any]) -> str:
         f"- Last seen: {_fmt_ts(inc.get('last_ts'))}",
         f"- Severity: **{inc.get('severity')}**",
         f"- Max risk: {inc.get('risk_max') if inc.get('risk_max') is not None else 'n/a'}",
+        f"- Risk context: {'; '.join(str(item) for item in inc.get('risk_explanation') or []) or 'not available'}",
         f"- Events: {inc.get('event_count')}",
         f"- Why grouped: {inc.get('reason')}",
         "",
-        "## ATT&CK techniques",
-        "",
     ]
+    evidence = inc.get("evidence")
+    lines.extend(["## Evidence", ""])
+    if isinstance(evidence, Mapping) and evidence.get("sha256"):
+        lines.append(
+            f"- Bundle: `{evidence.get('file', '-')}` · SHA-256: `{evidence['sha256']}` · "
+            f"signals: {evidence.get('signal_count', 0)} · metric samples: {evidence.get('metrics_samples', 0)} · "
+            f"operator actions: {evidence.get('action_count', 0)}"
+        )
+    else:
+        lines.append("- No evidence bundle stored")
+    lines.extend(["", "## ATT&CK techniques", ""])
     attack = inc.get("attack") or []
     if attack:
         lines += [f"- {t}" for t in attack]
@@ -77,6 +87,18 @@ def render_html(inc: Mapping[str, Any], spectrogram_png: bytes | None = None) ->
         spec_html = "<p class=muted>No spectrogram snapshot was stored for this incident.</p>"
     risk = inc.get("risk_max")
     risk_txt = "n/a" if risk is None else f"{float(risk):.2f}"
+    risk_explanation = "; ".join(str(item) for item in inc.get("risk_explanation") or []) or "not available"
+    evidence = inc.get("evidence")
+    if isinstance(evidence, Mapping) and evidence.get("sha256"):
+        evidence_html = (
+            f"<p><code>{e(str(evidence.get('file', '-')))}</code> · SHA-256 "
+            f"<code>{e(str(evidence['sha256']))}</code> · "
+            f"{e(str(evidence.get('signal_count', 0)))} signals · "
+            f"{e(str(evidence.get('metrics_samples', 0)))} metric samples · "
+            f"{e(str(evidence.get('action_count', 0)))} operator actions</p>"
+        )
+    else:
+        evidence_html = "<p class=muted>No evidence bundle stored.</p>"
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -106,11 +128,14 @@ def render_html(inc: Mapping[str, Any], spectrogram_png: bytes | None = None) ->
   <dt>Last seen</dt><dd>{e(_fmt_ts(inc.get('last_ts')))}</dd>
   <dt>Severity</dt><dd>{e(str(inc.get('severity')))}</dd>
   <dt>Max risk</dt><dd>{e(risk_txt)}</dd>
+  <dt>Risk context</dt><dd>{e(risk_explanation)}</dd>
   <dt>Events</dt><dd>{e(str(inc.get('event_count')))}</dd>
   <dt>Why grouped</dt><dd>{e(str(inc.get('reason')))}</dd>
 </dl>
 <h2>Spectrogram snapshot</h2>
 {spec_html}
+<h2>Evidence</h2>
+{evidence_html}
 <h2>ATT&amp;CK techniques</h2>
 <ul>{attack_html}</ul>
 <p class=muted>{e(str(inc.get('attack_note', '')))}</p>

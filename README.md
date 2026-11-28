@@ -2,7 +2,7 @@
 
 [English](README.md) · [Русский](README_RU.md)
 
-**1.5.0** · self-hosted **Linux VPS / host guard** for operators who want understandable alerts, SSH perimeter rules, optional nft auto-ban, Telegram (and optional web) control — without shipping logs to a vendor cloud.
+**1.6.0** · self-hosted **Linux VPS / host guard** with SSH perimeter rules, optional nft auto-ban, Telegram and web control, event correlation, and opt-in incident evidence. Rust telemetry is available for bounded shadow comparison; Python remains the CSV and host-ML source.
 
 **For:** solo devs and small teams on one or a few VPS boxes (friend AppImage path or headless `friend-day0.sh`). **Not** a full SIEM — see [Comparison](docs/COMPARISON.md).
 
@@ -46,7 +46,7 @@ Optional **helper** (soft auto-ban on non-root guard): `curl -fsSL -O "https://g
 
 **Other paths:** [Control Center AppImage / `.deb`](#1-desktop-appimage--deb) · [source / dev](#3-source-install) · [AI-assisted install](docs/INSTALL_WITH_AI.md)
 
-Release history: [CHANGELOG.md](CHANGELOG.md) · [docs/RELEASE_v1.5.0.md](docs/RELEASE_v1.5.0.md) · older `docs/RELEASE_*.md`.
+Release history: [CHANGELOG.md](CHANGELOG.md) · [docs/RELEASE_v1.6.0.md](docs/RELEASE_v1.6.0.md) · [v1.5.0](docs/RELEASE_v1.5.0.md) · older `docs/RELEASE_*.md`.
 
 ### Host ML (optional)
 
@@ -101,12 +101,15 @@ python -m sysspectogram guard --telegram --dry-run
 > Then in **Settings → Never-ban IPs** enter one or more (comma or new lines; bare IP → `/32`), e.g. `203.0.113.10` and `198.51.100.20/32` → Apply → restart guard.
 > Same key: `response.never_ban_cidrs`. Details: [FRIEND.md](docs/FRIEND.md) · [HOME.md](docs/HOME.md).
 
+The ban command's missing or `null` TTL stays finite. Choose the explicit `perm` option for a permanent ban. A manual ban that would interrupt an active SSH session asks for confirmation and still honors the never-ban list.
+
 ### What you get
 
 - **Control Center (simple + Advanced)** — Home, Charts, Alerts, Settings, **Fleet**; light/dark; EN/RU; first-run wizard
 - **Fleet (many VPS)** — SSH + pair + device token; status / unlock-locked / Attack L2–L3 / profiles / graph ([FLEET.md](docs/FLEET.md))
 - **Telegram + optional web** — Clear alerts; `/charts`; Ban/Kill after console unlock; optional fleet hub bot; web off by default
-- **Guard + Rust agent** — Perimeter (SSH brute, per-source scans, …), FIM/process signals, timeseries charts; optional live **guard-core** RuleEngine/risk over a Unix socket
+- **Guard + Rust agent** — Perimeter, FIM/process integrity, optional eBPF/procfs connect telemetry, and versioned metrics shadow comparison; Python remains the host-ML input
+- **Incident investigation** — normalized event IDs and provenance, bounded incident history, optional digest-verified evidence, and wall-clock spectrogram labels
 - **Privileged helper** — polkit / group allowlist for settings / service / signed bans
 - **Optional host ML (experimental)** — Default ONNX prefer; train on a builder PC; validate with [EVAL.md](docs/EVAL.md) ([HOME.md](docs/HOME.md), [ML.md](docs/ML.md))
 - **Telegram notify filters** — `/notify` groups + per-rule overrides ([TELEGRAM.md](docs/TELEGRAM.md))
@@ -121,10 +124,11 @@ Full list: **[Limitations and safety](#limitations-and-safety)** · [SECURITY.md
 
 | Topic | Links |
 | --- | --- |
-| Simple path | [Friend path](docs/FRIEND.md) · [Simple home](docs/HOME.md) · [Release v1.5.0](docs/RELEASE_v1.5.0.md) |
+| Simple path | [Friend path](docs/FRIEND.md) · [Simple home](docs/HOME.md) · [Release v1.6.0](docs/RELEASE_v1.6.0.md) |
 | Many VPS | [Fleet](docs/FLEET.md) · Control Center Fleet tab · `fleet` / `home pair-*` CLI |
 | Geek / advanced | [Configure](docs/CONFIGURE.md) · [Day-0 CLI (git)](docs/DAY0_VPS.md) · [Cold install](docs/COLD_INSTALL.md) · [Configuration](docs/CONFIG.md) · [Control Center](docs/CONTROL_CENTER.md) |
-| Defense | [Agent](docs/AGENT.md) · [Root watch](docs/ROOT_WATCH.md) · [eBPF](docs/EBPF_SETUP.md) · [Kirk](docs/KIRK.md) · [Threat model](docs/THREAT_MODEL.md) · [Supply chain](docs/SUPPLY_CHAIN.md) · [Security](SECURITY.md) |
+| Defense | [Agent](docs/AGENT.md) · [Rust modernization](docs/RUST_MODERNIZATION.md) · [Root watch](docs/ROOT_WATCH.md) · [eBPF](docs/EBPF_SETUP.md) · [Kirk](docs/KIRK.md) · [Threat model](docs/THREAT_MODEL.md) · [Supply chain](docs/SUPPLY_CHAIN.md) · [Security](SECURITY.md) |
+| Investigation | [Incidents and evidence](docs/INCIDENTS.md) · [Release v1.6.0](docs/RELEASE_v1.6.0.md) |
 | More | [Telegram](docs/TELEGRAM.md) · [Live web](docs/WEBAPP.md) · [Recipes](docs/RECIPES.md) · [Train bridge](docs/TRAIN_BRIDGE.md) · [Product](docs/PRODUCT_v1.0.md) · [ADRs](docs/adr/) |
 
 ---
@@ -152,9 +156,11 @@ Full list: **[Limitations and safety](#limitations-and-safety)** · [SECURITY.md
 
 ## How it works
 
-### Metrics → spectrogram → CNN (the DL core)
+### Host ML and Rust telemetry
 
-Host telemetry is treated like a **computer-vision input**: each second is a row of rates (CPU, mem, net, disk, GPU, …); a **60×N** window becomes a single-channel heatmap (“spectrogram”) for a small **ConvNet**, while Isolation Forest sees the same window as tabular stats. Scores fuse into one host risk.
+The existing Python collector remains the canonical CSV and host-ML path. Each second is a row of rates; a **60×N** window becomes a single-channel heatmap (“spectrogram”) for a small **ConvNet**, while Isolation Forest sees tabular statistics from the same window. Scores fuse into host risk when model artifacts and the runtime are available.
+
+The Rust agent reports named host features, availability, and source health for bounded shadow comparison with Python. Shadow comparison does not change scoring or replace Python's ML input. Rust preprocessing has fixture-level checks for selected transforms, not end-to-end CNN/IF parity. See [Rust modernization](docs/RUST_MODERNIZATION.md).
 
 ```mermaid
 flowchart LR
@@ -223,7 +229,7 @@ You must collect **normal** and **anomaly** CSVs yourself. The tool does not inv
 - Linux (any common distribution)
 - Python 3.10+
 - Optional: Rust toolchain to build `sysspectogram-agent`
-- Optional eBPF: `clang`/`llvm` + kernel BTF; attach with **root** ([EBPF_SETUP.md](docs/EBPF_SETUP.md)). **Release musl agent is built with `--no-default-features` (no eBPF object).** Build agent yourself with eBPF features if you need probes.
+- Release musl agent includes the eBPF feature and falls back to proc mode when the host cannot attach probes. Running eBPF requires supported kernel facilities and privileges; see [EBPF_SETUP.md](docs/EBPF_SETUP.md). Procfs remains the userspace fallback.
 - Optional: `notify-send` for desktop notifications
 - Optional: Telegram bot (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` in `.env`)
 - Optional: `nmap` / `dig` (or project `tools/bin` wrappers + dnspython)
@@ -715,9 +721,12 @@ python -m sysspectogram guard --model artifacts/real_v3 --telegram --dry-run \
 python -m sysspectogram incidents list --window 300
 python -m sysspectogram incidents show <id>
 python -m sysspectogram incidents report <id> --format html --out reports/incident.html
+python -m sysspectogram incidents verify-evidence <id>
+python -m sysspectogram incidents prune-evidence
+python -m sysspectogram spectro --incident <id> --out reports/incident.png
 ```
 
-Correlates `reports/alerts.jsonl`, `agent.jsonl` and `perimeter.jsonl` into `incident.v1` records in `reports/incidents.jsonl`.
+Correlates alert sources into bounded `incident.v1` records. Evidence capture is opt-in (`forensic.enabled: false` by default); bundles are digest-verified and pruning is explicit. Spectrogram axes show local `HH:MM:SS` labels. See [docs/INCIDENTS.md](docs/INCIDENTS.md).
 
 </details>
 

@@ -204,6 +204,10 @@ _OVERLAY_TYPES = (bool, int, float, str)
 OVERLAY_ALLOWED = frozenset(
     {
         "agent.enabled",
+        "agent.metrics_history",
+        "agent.metrics_shadow",
+        "agent.network_sensor.enabled",
+        "agent.network_sensor.interval_sec",
         "agent.mode",
         "agent.score_half_life_sec",
         "agent.spectrogram",
@@ -211,6 +215,12 @@ OVERLAY_ALLOWED = frozenset(
         "ensemble.host_weight",
         "ensemble.agent_weight",
         "ensemble.risk_threshold",
+        "forensic.enabled",
+        "forensic.max_disk_mb",
+        "forensic.retention_days",
+        "incident_store.retention_days",
+        "incident_store.max_records",
+        "incident_store.max_disk_mb",
         "kirk.allow_ssh_cidrs",
         "kirk.vmi",
         "kirk.vmi_backend",

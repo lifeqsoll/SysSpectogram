@@ -12,6 +12,7 @@
 #define KIND_MODULE 3
 #define KIND_KILL 4
 #define KIND_SETUID 5
+#define KIND_CONNECT 6
 
 struct probe_event {
     __u8 kind;
@@ -35,6 +36,13 @@ struct {
     __uint(key_size, sizeof(__u32));
     __uint(value_size, sizeof(__u32));
 } EVENTS SEC(".maps");
+
+/* Connect telemetry has its own perf ring so bursts cannot evict security events. */
+struct {
+    __uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
+    __uint(key_size, sizeof(__u32));
+    __uint(value_size, sizeof(__u32));
+} CONNECT_EVENTS SEC(".maps");
 
 static __always_inline void fill_meta(struct probe_event *e, __u8 kind)
 {
@@ -79,6 +87,33 @@ int sysspectogram_execve(void *ctx)
     const char *filename = NULL;
     bpf_probe_read_kernel(&filename, sizeof(filename), (char *)ctx + 16);
     return emit_user_path(ctx, KIND_EXECVE, filename);
+}
+
+/* Capture destination sockaddr for outbound connect(2), metadata only. */
+SEC("tracepoint/syscalls/sys_enter_connect")
+int sysspectogram_connect(void *ctx)
+{
+    const void *addr = NULL;
+    __s64 addrlen = 0;
+    __u16 family = 0;
+    struct probe_event e = {};
+    bpf_probe_read_kernel(&addr, sizeof(addr), (char *)ctx + 24);
+    bpf_probe_read_kernel(&addrlen, sizeof(addrlen), (char *)ctx + 32);
+    if (!addr || addrlen < 2)
+        return 0;
+    bpf_probe_read_user(&family, sizeof(family), addr);
+    if ((family == 2 && addrlen < 16) || (family == 10 && addrlen < 28))
+        return 0;
+    fill_meta(&e, KIND_CONNECT);
+    /* Fixed family-specific lengths keep reads within declared sockaddr sizes. */
+    if (family == 2)
+        bpf_probe_read_user(e.path, 16, addr);
+    else if (family == 10)
+        bpf_probe_read_user(e.path, 28, addr);
+    else
+        return 0;
+    bpf_perf_event_output(ctx, &CONNECT_EVENTS, BPF_F_CURRENT_CPU, &e, sizeof(e));
+    return 0;
 }
 
 /* openat: common(8) + nr + dfd → filename @ 24 */

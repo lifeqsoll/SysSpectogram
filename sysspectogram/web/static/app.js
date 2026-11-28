@@ -32,6 +32,9 @@
   const I18N = {
     en: {
       liveBadge: "Host guard · live metrics",
+      agentTelemetry: "agent telemetry",
+      shadowMode: "shadow",
+      agentStatus: { disabled: "disabled", awaiting: "waiting", healthy: "healthy", stale: "stale" },
       settings: "Settings",
       actionsTitle: "Actions (SOAR)",
       cpu: "CPU %",
@@ -56,6 +59,9 @@
     },
     ru: {
       liveBadge: "Защита хоста · живые метрики",
+      agentTelemetry: "телеметрия агента",
+      shadowMode: "shadow",
+      agentStatus: { disabled: "выключена", awaiting: "ожидание", healthy: "работает", stale: "устарела" },
       settings: "Настройки",
       actionsTitle: "Действия (SOAR)",
       cpu: "CPU %",
@@ -343,6 +349,16 @@
     document.getElementById("ifo-val").textContent = Number(snap.iforest || 0).toFixed(3);
     document.getElementById("model-val").textContent = snap.model_loaded ? "yes" : "metrics-only";
     document.getElementById("pattern-label").textContent = `pattern: ${snap.pattern || "—"}`;
+    const agentMetricsEl = document.getElementById("agent-metrics-status");
+    if (agentMetricsEl) {
+      const diagnostics = snap.agent_metrics || {};
+      const shadow = diagnostics.shadow || {};
+      const status = (I18N[lang] || I18N.en).agentStatus[diagnostics.status] || "unknown";
+      const age = Number.isFinite(diagnostics.age_seconds) ? `${diagnostics.age_seconds.toFixed(1)}s` : "—";
+      const interval = Number.isFinite(diagnostics.sample_interval_ms) ? `${diagnostics.sample_interval_ms.toFixed(0)}ms` : "—";
+      const callback = Number.isFinite(diagnostics.callback_ms) ? `${diagnostics.callback_ms.toFixed(2)}ms` : "—";
+      agentMetricsEl.textContent = `${(I18N[lang] || I18N.en).agentTelemetry}: ${status} · age ${age} · samples ${diagnostics.received || 0} · invalid ${diagnostics.invalid || 0} · rate-limited ${diagnostics.rate_limited || 0} · interval ${interval} · callback ${callback} · ${(I18N[lang] || I18N.en).shadowMode} ${diagnostics.shadow_enabled ? "on" : "off"}: ${shadow.matches || 0} matched / ${shadow.incomplete || 0} incomplete / ${shadow.expired || 0} expired / ${shadow.dropped || 0} dropped / ${shadow.pending || 0} pending / ${shadow.restarts || 0} restarts`;
+    }
     const lockEl = document.getElementById("lock-val");
     if (lockEl) {
       const locked = snap.control_unlocked === false;

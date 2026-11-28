@@ -2,7 +2,7 @@
 
 [English](README.md) · [Русский](README_RU.md)
 
-**1.5.0** · самостоятельная **защита Linux VPS/хоста**: понятные алерты, периметр SSH, по желанию nft auto-ban, Telegram — без облачного SIEM. **Для кого:** один или несколько VPS (AppImage / `friend-day0.sh`). Не SIEM — [сравнение](docs/COMPARISON.md).
+**1.6.0** · self-hosted **защита Linux VPS/хоста**: SSH-периметр, nft auto-ban по настройке, Telegram и web, корреляция событий и опциональные evidence-бандлы инцидентов. Rust-телеметрия сравнивается с Python в ограниченном теневом режиме; Python остаётся источником CSV и host ML.
 
 [![CI](https://github.com/lifeqsoll/SysSpectogram/actions/workflows/ci.yml/badge.svg)](https://github.com/lifeqsoll/SysSpectogram/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/lifeqsoll/SysSpectogram)](https://github.com/lifeqsoll/SysSpectogram/releases)
@@ -37,7 +37,7 @@ python -m sysspectogram home seed-never-ban --ip "${SSH_CONNECTION%% *}"
 loginctl enable-linger "$USER" && python -m sysspectogram protect enable
 ```
 
-Host ML **эксперимент** (дефолт `runtime.prefer: onnx`, без артефактов — metrics-only) — [EVAL.md](docs/EVAL.md) · [ML.md](docs/ML.md). История: [CHANGELOG.md](CHANGELOG.md) · [RELEASE_v1.5.0.md](docs/RELEASE_v1.5.0.md).
+Host ML **эксперимент** (дефолт `runtime.prefer: onnx`, без артефактов — metrics-only) — [EVAL.md](docs/EVAL.md) · [ML.md](docs/ML.md). Релиз: [v1.6.0](docs/RELEASE_v1.6.0.md) · [CHANGELOG.md](CHANGELOG.md) · [v1.5.0](docs/RELEASE_v1.5.0.md).
 
 ---
 
@@ -110,12 +110,15 @@ python -m sysspectogram guard --telegram --dry-run
 > В **Настройки → Never-ban IP** укажите один или несколько адресов (через запятую или с новой строки; голый IP станет `/32`), например `203.0.113.10` и `198.51.100.20/32` → **Применить** → перезапустите guard.
 > Ключ конфига: `response.never_ban_cidrs`. Подробнее: [FRIEND.md](docs/FRIEND.md) · [HOME.md](docs/HOME.md).
 
+Если TTL пропущен или равен `null`, бан остаётся временным. Для постоянного бана выберите явный режим `perm`. Ручной бан активного SSH-клиента требует подтверждения и по-прежнему учитывает `never_ban`.
+
 ### Что внутри
 
 - **Control Center** — простой режим и Advanced: главная, графики, алерты, настройки, вкладка **Флот**; светлая/тёмная тема; EN/RU; мастер первого запуска
 - **Флот (несколько VPS)** — с админского ПК: SSH, одноразовый pair-код и device token; статус, массовый unlock, Attack L2–L3, профили и граф зависимостей ([FLEET.md](docs/FLEET.md))
 - **Telegram** (и по желанию web) — понятные алерты, `/charts`, Ban/Kill после unlock; для флота — отдельный hub-бот; web по умолчанию выключен
-- **Guard и Rust-агент** — периметр (SSH brute, сканы per-source), FIM/процессы, графики; опционально live **guard-core** (RuleEngine/risk)
+- **Guard и Rust-агент** — периметр, FIM/целостность процессов, опциональная eBPF/procfs телеметрия connect и сравнение Rust-метрик с Python; ML-путь остаётся на Python
+- **Разбор инцидентов** — нормализованные event ID и provenance, ограниченная история, опциональные evidence-бандлы с SHA-256 и спектрограммы с часами `HH:MM:SS`
 - **Helper** — polkit / группа: настройки, служба, баны
 - **Host ML по желанию** — дефолт ONNX; обучение на builder-ПК ([HOME.md](docs/HOME.md), [ML.md](docs/ML.md))
 - **Фильтры Telegram** — `/notify` группы и per-rule ([TELEGRAM_RU.md](docs/TELEGRAM_RU.md))
@@ -130,10 +133,11 @@ Root на том же хосте может остановить сервис и
 
 | Тема | Ссылки |
 | --- | --- |
-| Простой путь | [Установка без гиковщины](docs/FRIEND.md) · [Домашний экран](docs/HOME.md) · [Релиз v1.5.0](docs/RELEASE_v1.5.0.md) |
+| Простой путь | [Установка без гиковщины](docs/FRIEND.md) · [Домашний экран](docs/HOME.md) · [Релиз v1.6.0](docs/RELEASE_v1.6.0.md) |
 | Несколько VPS | [Флот](docs/FLEET.md) · вкладка Флот в Control Center · CLI `fleet` / `home pair-*` |
 | Для гиков | [Configure](docs/CONFIGURE.md) · [Day-0 через git](docs/DAY0_VPS.md) · [Холодная установка](docs/COLD_INSTALL.md) · [Конфиг](docs/CONFIG_RU.md) · [Control Center](docs/CONTROL_CENTER.md) |
-| Защита | [Agent](docs/AGENT.md) · [Root watch](docs/ROOT_WATCH.md) · [eBPF](docs/EBPF_SETUP.md) · [Kirk](docs/KIRK.md) · [Threat model](docs/THREAT_MODEL.md) · [Supply chain](docs/SUPPLY_CHAIN.md) · [Security](SECURITY.md) |
+| Защита | [Agent](docs/AGENT.md) · [Модернизация Rust](docs/RUST_MODERNIZATION.md) · [Root watch](docs/ROOT_WATCH.md) · [eBPF](docs/EBPF_SETUP.md) · [Kirk](docs/KIRK.md) · [Threat model](docs/THREAT_MODEL.md) · [Supply chain](docs/SUPPLY_CHAIN.md) · [Security](SECURITY.md) |
+| Инциденты | [Инциденты и evidence](docs/INCIDENTS.md) · [Релиз v1.6.0](docs/RELEASE_v1.6.0.md) |
 | Ещё | [Telegram](docs/TELEGRAM_RU.md) · [Веб](docs/WEBAPP_RU.md) · [Рецепты](docs/RECIPES_RU.md) · [Train bridge](docs/TRAIN_BRIDGE.md) · [Product](docs/PRODUCT_v1.0.md) · [ADR](docs/adr/) |
 
 ---
@@ -161,9 +165,11 @@ Root на том же хосте может остановить сервис и
 
 ## Как устроено
 
-### Метрики → спектрограмма → CNN
+### Host ML и Rust-телеметрия
 
-Телеметрия хоста подаётся как **вход для computer vision**: каждую секунду — строка rates (CPU, память, сеть, диск, GPU…); окно **60×N** превращается в одноканальный heatmap («спектрограмму») для небольшой **ConvNet**, а Isolation Forest смотрит на то же окно как на таблицу статистик. Оба скора сливаются в один host risk.
+Python-коллектор остаётся основным источником CSV и host ML. Каждую секунду собираются rates; окно **60×N** превращается в heatmap («спектрограмму») для **ConvNet**, а Isolation Forest получает статистики того же окна. Скора объединяются, когда доступны модельные артефакты и runtime.
+
+Rust-агент отправляет именованные метрики, доступность признаков и состояние источников для ограниченного shadow-сравнения с Python. Shadow не меняет скоринг и не заменяет Python ML-путь. Для отдельных операций preprocessing есть fixture-тесты, но полной parity CNN/IF нет. Подробности: [Модернизация Rust](docs/RUST_MODERNIZATION.md).
 
 ```mermaid
 flowchart LR
@@ -232,7 +238,7 @@ CNN не смотрит сырые процессы. Она смотрит, **к
 - Linux (любой обычный дистрибутив)
 - Python 3.10+
 - По желанию: Rust toolchain для сборки `sysspectogram-agent`
-- По желанию eBPF: `clang`/`llvm` + BTF ядра; attach от **root** ([EBPF_SETUP.md](docs/EBPF_SETUP.md)). **Релизный musl-агент собирается с `--no-default-features` (без eBPF).** Нужны пробы — соберите agent сами с eBPF-фичами.
+- Релизный musl-агент включает eBPF-функции и переходит на procfs, если ядро или права не позволяют прикрепить пробы. Для работы eBPF нужны поддерживаемое ядро и привилегии; см. [EBPF_SETUP.md](docs/EBPF_SETUP.md). Procfs остаётся fallback.
 - По желанию: `notify-send` для десктоп-уведомлений
 - По желанию: Docker для воспроизводимого обучения
 - `stress-ng` не обязателен — встроенных симуляторов хватает
@@ -705,9 +711,12 @@ python -m sysspectogram guard --model artifacts/real_v3 --telegram --dry-run
 python -m sysspectogram incidents list --window 300
 python -m sysspectogram incidents show <id>
 python -m sysspectogram incidents report <id> --format html --out reports/incident.html
+python -m sysspectogram incidents verify-evidence <id>
+python -m sysspectogram incidents prune-evidence
+python -m sysspectogram spectro --incident <id> --out reports/incident.png
 ```
 
-Сводит `reports/alerts.jsonl`, `agent.jsonl` и `perimeter.jsonl` в записи `incident.v1` в `reports/incidents.jsonl`.
+Сводит события из JSONL в ограниченную историю `incident.v1`. Сбор evidence выключен по умолчанию (`forensic.enabled: false`); бандлы проверяются по SHA-256, очистка запускается явно. На спектрограммах указываются местные часы `HH:MM:SS`. Подробности: [Инциденты и evidence](docs/INCIDENTS.md).
 
 </details>
 

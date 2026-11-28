@@ -116,7 +116,10 @@ impl FimWatcher {
         }
         let text = fs::read_to_string(path)?;
         let parsed: FimBaselineFile = serde_json::from_str(&text).map_err(|e| {
-            io::Error::new(io::ErrorKind::InvalidData, format!("fim baseline json: {e}"))
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("fim baseline json: {e}"),
+            )
         })?;
         if parsed.format != "sysspectogram.fim.baseline" {
             return Err(io::Error::new(

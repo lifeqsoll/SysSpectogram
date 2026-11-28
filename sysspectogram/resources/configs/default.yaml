@@ -62,6 +62,14 @@ response:
   learn_hours: 24
 ui:
   lang: en
+forensic:
+  enabled: false
+  retention_days: 7
+  max_disk_mb: 256
+incident_store:
+  retention_days: 365
+  max_records: 10000
+  max_disk_mb: 256
 recon:
   auto: false
   nmap: false
@@ -156,6 +164,11 @@ flow:
 agent:
   enabled: true
   auto_start: true
+  metrics_shadow: false
+  metrics_history: 60
+  network_sensor:
+    enabled: false
+    interval_sec: 15
   socket: null
   binary: null
   jsonl: reports/agent.jsonl

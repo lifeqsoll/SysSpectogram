@@ -94,6 +94,8 @@ pub struct ProcWatcher {
 #[derive(Debug, Clone)]
 struct RootHit {
     pid: u32,
+    boot_id: String,
+    starttime: u64,
     comm: String,
     path: Option<String>,
     cmdline: String,
@@ -138,12 +140,7 @@ impl ProcWatcher {
         }
     }
 
-    pub fn set_trust_pidfiles(
-        &mut self,
-        guard: PathBuf,
-        agent: PathBuf,
-        watchdog: PathBuf,
-    ) {
+    pub fn set_trust_pidfiles(&mut self, guard: PathBuf, agent: PathBuf, watchdog: PathBuf) {
         let baseline_path = agent
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -277,10 +274,7 @@ impl ProcWatcher {
                     .and_then(|s| read_comm(s.ppid))
                     .unwrap_or_else(|| "?".into());
                 let severity = root_severity(exe.as_deref(), &parent_comm);
-                let dedup_key = (
-                    comm.clone(),
-                    exe.clone().unwrap_or_else(|| "?".into()),
-                );
+                let dedup_key = (comm.clone(), exe.clone().unwrap_or_else(|| "?".into()));
                 if let Some(prev) = self.root_dedup.get(&dedup_key) {
                     if now.duration_since(*prev) < Duration::from_secs(ROOT_DEDUP_SEC) {
                         self.root_alerted.insert(*pid, starttime);
@@ -291,6 +285,8 @@ impl ProcWatcher {
                 self.root_alerted.insert(*pid, starttime);
                 self.pending_root.push(RootHit {
                     pid: *pid,
+                    boot_id: read_boot_id().unwrap_or_default(),
+                    starttime,
                     comm,
                     path: exe,
                     cmdline: read_cmdline(*pid),
@@ -346,6 +342,10 @@ impl ProcWatcher {
                     host_id,
                 );
                 a.pid = Some(h.pid);
+                if !h.boot_id.is_empty() {
+                    a.boot_id = Some(h.boot_id);
+                }
+                a.process_start_time_ticks = Some(h.starttime);
                 a.comm = Some(h.comm);
                 a.path = h.path;
                 a.extras = Some(serde_json::json!({
@@ -475,9 +475,8 @@ impl ProcWatcher {
                 ));
             }
         }
-        let boot_id = read_boot_id().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "boot_id unavailable")
-        })?;
+        let boot_id = read_boot_id()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "boot_id unavailable"))?;
         let payload = RootBaselineFile {
             boot_id,
             saved_at: unix_now(),
@@ -586,7 +585,9 @@ fn builtin_allow_exes() -> &'static HashSet<String> {
 }
 
 fn is_kthread_comm(comm: &str) -> bool {
-    KTHREAD_PREFIXES.iter().any(|prefix| comm.starts_with(prefix))
+    KTHREAD_PREFIXES
+        .iter()
+        .any(|prefix| comm.starts_with(prefix))
 }
 
 fn system_exe_prefix(path: &str) -> bool {
@@ -661,8 +662,14 @@ fn read_status(pid: u32) -> Option<StatusInfo> {
         } else if let Some(rest) = line.strip_prefix("Uid:\t") {
             // Uid: real effective saved fs
             let mut parts = rest.split_whitespace();
-            ruid = parts.next().and_then(|s| s.parse().ok()).unwrap_or(u32::MAX);
-            euid = parts.next().and_then(|s| s.parse().ok()).unwrap_or(u32::MAX);
+            ruid = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(u32::MAX);
+            euid = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(u32::MAX);
         }
     }
     Some(StatusInfo {
@@ -754,6 +761,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn root_alert_carries_process_identity_from_proc_snapshot() {
+        let mut watcher = ProcWatcher::with_root(false, 1);
+        watcher.pending_root.push(RootHit {
+            pid: 4242,
+            boot_id: "boot-fixture".into(),
+            starttime: 12345,
+            comm: "fixture".into(),
+            path: Some("/usr/bin/fixture".into()),
+            cmdline: "fixture".into(),
+            severity: "high".into(),
+            parent_comm: "init".into(),
+        });
+
+        let alerts = watcher.drain_root_alerts("host-a");
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].boot_id.as_deref(), Some("boot-fixture"));
+        assert_eq!(alerts[0].process_start_time_ticks, Some(12345));
+    }
+
+    #[test]
     fn soft_allow_matches_prefixes() {
         assert!(soft_allow("sshd", Some("/usr/sbin/sshd"), &[]));
         assert!(soft_allow("kworker/0:1", None, &[]));
@@ -825,24 +852,19 @@ mod tests {
 
     #[test]
     fn soft_allow_deleted_exe_never() {
-        assert!(!soft_allow(
-            "sudo",
-            Some("/usr/bin/sudo (deleted)"),
-            &[]
-        ));
+        assert!(!soft_allow("sudo", Some("/usr/bin/sudo (deleted)"), &[]));
         // Non-utility comm: prefix match used to allow this deleted path.
-        assert!(!soft_allow(
-            "sshd",
-            Some("/usr/sbin/sshd (deleted)"),
-            &[]
-        ));
+        assert!(!soft_allow("sshd", Some("/usr/sbin/sshd (deleted)"), &[]));
     }
 
     #[test]
     fn tmp_binary_stays_critical() {
         assert_eq!(root_severity(Some("/tmp/evil"), "systemd"), "critical");
         assert_eq!(root_severity(Some("/usr/bin/something"), "cron"), "medium");
-        assert_eq!(root_severity(Some("/usr/bin/something"), "bash"), "critical");
+        assert_eq!(
+            root_severity(Some("/usr/bin/something"), "bash"),
+            "critical"
+        );
     }
 
     #[test]
@@ -999,7 +1021,10 @@ mod tests {
             "save must refuse to write through a symlink"
         );
         assert_eq!(fs::read(&real).unwrap(), before);
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         let _ = fs::remove_dir_all(&dir);
     }
 

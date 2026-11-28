@@ -2,7 +2,7 @@
 import { ui } from './state.svelte';
 
 /** Keep in sync with package.json / check_versions.py (bump_versions.py updates this). */
-export const APP_VERSION_TAG = 'v1.5.0';
+export const APP_VERSION_TAG = 'v1.6.0';
 
 export const STRINGS: Record<string, { en: string; ru: string }> = {
   'app.name': { en: 'SysSpectogram', ru: 'SysSpectogram' },
@@ -299,6 +299,11 @@ export const STRINGS: Record<string, { en: string; ru: string }> = {
   'inc.events': { en: 'Events', ru: 'События' },
   'inc.attack': { en: 'ATT&CK', ru: 'ATT&CK' },
   'inc.reason': { en: 'Reason', ru: 'Причина' },
+  'inc.riskContext': { en: 'Risk context', ru: 'Факторы риска' },
+  'inc.evidence': { en: 'Evidence', ru: 'Доказательства' },
+  'inc.evidenceSignals': { en: 'signals', ru: 'сигналов' },
+  'inc.evidenceMetrics': { en: 'metric samples', ru: 'выборок метрик' },
+  'inc.evidenceActions': { en: 'operator actions', ru: 'действий оператора' },
   'inc.timeline': { en: 'Timeline', ru: 'Хронология' },
   'inc.report': { en: 'Write report', ru: 'Создать отчёт' },
   'inc.reportDone': { en: 'Report written to', ru: 'Отчёт записан в' },

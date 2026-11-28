@@ -1,0 +1,17 @@
+{
+  "schema": "sysspectogram.agent.v1",
+  "kind": "agent",
+  "rule_id": "agent_module_load",
+  "severity": "high",
+  "message": "Unexpected module load",
+  "host_id": "fixture-host",
+  "ts": 1700000000.25,
+  "pid": 4242,
+  "ppid": 1,
+  "boot_id": "boot-fixture-001",
+  "process_start_time_ticks": 987654,
+  "comm": "fixture-worker",
+  "path": "/usr/local/bin/fixture-worker",
+  "extras": {"source": "golden", "score": 0.75},
+  "hmac": "0123456789abcdef"
+}

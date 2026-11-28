@@ -116,6 +116,12 @@
           {fmtTime(selected.first_ts)} · {fmtDuration(selected.duration_sec)} · risk {fmtNum(selected.risk_max, 2)}
         </p>
         <p><span class="muted">{t('inc.reason')}:</span> {selected.reason}</p>
+        {#if selected.risk_explanation?.length}
+          <p><span class="muted">{t('inc.riskContext')}:</span> {selected.risk_explanation.join(' · ')}</p>
+        {/if}
+        {#if selected.evidence}
+          <p class="mono"><span class="muted">{t('inc.evidence')}:</span> {selected.evidence.signal_count} {t('inc.evidenceSignals')} · {selected.evidence.metrics_samples} {t('inc.evidenceMetrics')} · {selected.evidence.action_count ?? 0} {t('inc.evidenceActions')} · SHA-256 {selected.evidence.sha256.slice(0, 16)}</p>
+        {/if}
         {#if spectroUrl}
           <img alt="Spectrogram" src={spectroUrl} style="max-width: 100%; border-radius: 6px; margin-bottom: 12px" />
         {/if}

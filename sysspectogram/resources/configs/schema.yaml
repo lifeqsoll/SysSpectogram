@@ -25,6 +25,10 @@ groups:
     title: {en: Web dashboard, ru: Веб-дашборд}
   timeseries:
     title: {en: Dashboards storage, ru: Хранилище дашбордов}
+  forensic:
+    title: {en: Incident evidence, ru: Данные расследования}
+  incident_store:
+    title: {en: Incident history, ru: История инцидентов}
 
 settings:
   - key: ui.lang
@@ -84,6 +88,64 @@ settings:
     description:
       en: An anomaly fires when the fused risk reaches this value, even if the host score alone is below its own threshold.
       ru: Аномалия срабатывает, когда итоговый риск достигает этого значения, даже если оценка хоста ниже своего порога.
+  - key: forensic.enabled
+    group: forensic
+    type: bool
+    default: false
+    title: {en: Save incident evidence, ru: Сохранять данные инцидентов}
+    description:
+      en: Store a bounded local snapshot of normalized incident signals and allowlisted metrics. Raw alert text and extras are excluded.
+      ru: Сохранять ограниченный локальный снимок нормализованных сигналов и разрешённых метрик. Исходный текст алертов и дополнительные поля исключены.
+  - key: forensic.retention_days
+    group: forensic
+    type: int
+    min: 1
+    max: 3650
+    default: 7
+    title: {en: Evidence retention, ru: Срок хранения доказательств}
+    description:
+      en: Apply this retention age only with the explicit incidents prune-evidence command.
+      ru: Применять этот срок хранения только явной командой incidents prune-evidence.
+  - key: forensic.max_disk_mb
+    group: forensic
+    type: int
+    min: 1
+    max: 10240
+    default: 256
+    title: {en: Evidence disk limit (MB), ru: Лимит диска для доказательств (МБ)}
+    description:
+      en: Captures stop when the cap is full; pruning oldest bundles requires the explicit incidents prune-evidence command.
+      ru: Сохранение останавливается при заполнении лимита; удаление старых наборов требует явной команды incidents prune-evidence.
+  - key: incident_store.retention_days
+    group: incident_store
+    type: int
+    min: 1
+    max: 3650
+    default: 365
+    title: {en: Incident history retention, ru: Срок хранения инцидентов}
+    description:
+      en: Delete incidents older than this many days when the incident store is updated.
+      ru: Удалять инциденты старше этого срока при обновлении хранилища.
+  - key: incident_store.max_records
+    group: incident_store
+    type: int
+    min: 1
+    max: 100000
+    default: 10000
+    title: {en: Maximum incident records, ru: Максимальное число инцидентов}
+    description:
+      en: Maximum incident.v1 records retained locally; oldest incidents are pruned first.
+      ru: Максимальное число локальных записей incident.v1; сначала удаляются самые старые.
+  - key: incident_store.max_disk_mb
+    group: incident_store
+    type: int
+    min: 1
+    max: 10240
+    default: 256
+    title: {en: Incident store disk limit (MB), ru: Лимит диска для истории инцидентов (МБ)}
+    description:
+      en: Maximum aggregate size of the local incident JSONL store; oldest records are pruned first.
+      ru: Максимальный общий размер локального JSONL хранилища; первыми удаляются старые записи.
   - key: agent.enabled
     group: agent
     type: bool
@@ -103,6 +165,46 @@ settings:
     description:
       en: "userspace needs no root. ebpf attaches probes and needs root; without root the agent falls back to userspace."
       ru: "userspace не требует root. ebpf подключает пробы и требует root; без root агент переходит в userspace."
+  - key: agent.metrics_shadow
+    group: agent
+    type: bool
+    default: false
+    restart: true
+    title: {en: Compare agent metrics, ru: Сравнивать метрики агента}
+    description:
+      en: Compare time-adjacent Rust CPU, memory and network fields with Python collector rows. Diagnostic only; it never changes host ML metrics.
+      ru: Сравнивать близкие по времени CPU, память и сеть Rust-агента со строками Python-сборщика. Только диагностика; метрики host ML не меняются.
+  - key: agent.metrics_history
+    group: agent
+    type: int
+    min: 1
+    max: 300
+    default: 60
+    restart: true
+    title: {en: Agent metrics history, ru: История метрик агента}
+    description:
+      en: Maximum number of recent Rust metrics samples retained in memory (default 60; maximum 300).
+      ru: Максимальное число последних выборок Rust-метрик в памяти (по умолчанию 60, максимум 300).
+  - key: agent.network_sensor.enabled
+    group: agent
+    type: bool
+    default: false
+    restart: true
+    title: {en: Process-attributed TCP sensor, ru: TCP сенсор с атрибуцией процессов}
+    description:
+      en: Best-effort userspace procfs snapshots of new outgoing TCP connections. Optional, metadata-only, and disabled by default.
+      ru: Пользовательские procfs снимки новых исходящих TCP-соединений с приблизительной атрибуцией. Только метаданные, выключен по умолчанию.
+  - key: agent.network_sensor.interval_sec
+    group: agent
+    type: int
+    min: 10
+    max: 300
+    default: 15
+    restart: true
+    title: {en: TCP scan interval, ru: Интервал TCP снимков}
+    description:
+      en: Seconds between bounded /proc socket and process-fd scans (10–300).
+      ru: Секунды между ограниченными проверками /proc сокетов и fd процессов (10–300).
   - key: agent.score_half_life_sec
     group: agent
     type: float

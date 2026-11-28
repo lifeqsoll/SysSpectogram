@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,21 @@ def canonical_payload(obj: dict[str, Any]) -> str:
     pid_s = "" if pid is None else str(int(pid))
     path = str(obj.get("path") or "")[:256]
     msg = str(obj.get("message") or "")[:256]
+    event_id = obj.get("event_id")
+    source = obj.get("source")
+    source_quality = obj.get("source_quality")
+    timestamp_source = obj.get("timestamp_source")
+    if (
+        event_id is not None
+        or source is not None
+        or source_quality is not None
+        or timestamp_source is not None
+    ):
+        return (
+            f"v2|{rule}|{sev}|{ts:.3f}|{pid_s}|{path}|{msg}|"
+            f"{str(event_id or '')[:128]}|{str(source or '')[:64]}|{str(source_quality or '')[:64]}|"
+            f"{str(timestamp_source or '')[:64]}"
+        )
     return f"v1|{rule}|{sev}|{ts:.3f}|{pid_s}|{path}|{msg}"
 
 
@@ -72,10 +88,16 @@ def sign(secret: str, obj: dict[str, Any]) -> str:
 # Recent nonces for critical alerts (optional field). Process-local anti-replay.
 _SEEN_NONCES: dict[str, float] = {}
 _NONCE_MAX = 4096
+_NONCE_LOCK = threading.Lock()
 
 
 def verify(secret: str, obj: dict[str, Any], *, max_skew_sec: float = 60.0) -> bool:
-    got = str(obj.get("hmac") or "").strip().lower()
+    has_provenance = any(
+        obj.get(key) is not None
+        for key in ("event_id", "source", "source_quality", "timestamp_source")
+    )
+    signature_key = "hmac_v2" if has_provenance else "hmac"
+    got = str(obj.get(signature_key) or "").strip().lower()
     if not got or len(got) != 64:
         return False
     try:
@@ -88,18 +110,26 @@ def verify(secret: str, obj: dict[str, Any], *, max_skew_sec: float = 60.0) -> b
     if abs(now - ts) > max_skew_sec:
         return False
     nonce = str(obj.get("nonce") or "").strip()
-    if nonce:
-        # Drop expired entries occasionally
-        if len(_SEEN_NONCES) > _NONCE_MAX:
-            cutoff = now - max_skew_sec * 2
-            for k, t in list(_SEEN_NONCES.items()):
-                if t < cutoff:
-                    _SEEN_NONCES.pop(k, None)
-        if nonce in _SEEN_NONCES:
-            return False
-        _SEEN_NONCES[nonce] = now
+    if nonce and (len(nonce) > 128 or not nonce.isascii()):
+        return False
     expect = sign(secret, obj)
-    return hmac.compare_digest(expect, got)
+    if not hmac.compare_digest(expect, got):
+        return False
+    if nonce:
+        # Only authenticated values enter the replay cache. Keep insertion
+        # atomic and bounded even when a trusted sender rotates nonces quickly.
+        with _NONCE_LOCK:
+            cutoff = now - max_skew_sec * 2
+            for key, seen_at in list(_SEEN_NONCES.items()):
+                if seen_at < cutoff:
+                    _SEEN_NONCES.pop(key, None)
+            if nonce in _SEEN_NONCES:
+                return False
+            if len(_SEEN_NONCES) >= _NONCE_MAX:
+                oldest = min(_SEEN_NONCES, key=_SEEN_NONCES.__getitem__)
+                _SEEN_NONCES.pop(oldest, None)
+            _SEEN_NONCES[nonce] = now
+    return True
 
 
 def needs_hmac(rule_id: str) -> bool:

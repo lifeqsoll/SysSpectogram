@@ -1,0 +1,6 @@
+[
+  {"name": "positive_delta", "current": 160, "previous": 100, "elapsed_seconds": 2.0, "expected": 30.0},
+  {"name": "zero_delta", "current": 100, "previous": 100, "elapsed_seconds": 2.0, "expected": 0.0},
+  {"name": "counter_reset", "current": 20, "previous": 100, "elapsed_seconds": 2.0, "expected": null},
+  {"name": "zero_elapsed", "current": 160, "previous": 100, "elapsed_seconds": 0.0, "expected": null}
+]

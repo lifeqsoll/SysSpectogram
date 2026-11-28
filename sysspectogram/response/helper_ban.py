@@ -68,7 +68,15 @@ class HelperBanBackend:
         except json.JSONDecodeError as exc:
             return {"ok": False, "message": f"bad helper json: {exc}"}
 
-    def ban_ip(self, ip: str, ttl_sec: float | None = 3600.0, dry_run: bool = False) -> str:
+    def ban_ip(
+        self,
+        ip: str,
+        ttl_sec: float | None = 3600.0,
+        dry_run: bool = False,
+        *,
+        allow_active_ssh: bool = False,
+        permanent: bool = False,
+    ) -> str:
         from sysspectogram.net_ip import parse_ban_target
 
         try:
@@ -85,17 +93,36 @@ class HelperBanBackend:
                 ip,
                 never_ban_cidrs=self.never_ban_cidrs,
                 allow_private_bans=self.allow_private_bans,
+                protect_ssh_sessions=not allow_active_ssh,
             )
             if reason:
                 return f"protected skip {ip} ({reason})"
+        ttl = None if permanent else (3600 if ttl_sec is None else int(ttl_sec))
         if dry_run:
-            return f"dry-run ban {ip} ttl={ttl_sec} backend=helper"
-        ttl = int(ttl_sec) if ttl_sec is not None else 3600
-        reply = self._call("ban.add", {"ip": ip, "ttl_sec": ttl, "reason": "guard"})
+            return (
+                f"dry-run ban {ip} ttl={ttl} backend=helper"
+                if ttl is not None
+                else f"dry-run ban {ip} permanent backend=helper"
+            )
+        reply = self._call(
+            "ban.add",
+            {
+                "ip": ip,
+                "ttl_sec": ttl,
+                "permanent": permanent,
+                "reason": "manual" if allow_active_ssh else "guard",
+                "allow_active_ssh": allow_active_ssh,
+            },
+        )
         if not reply.get("ok"):
             return f"nft failed: {reply.get('message') or 'helper error'}"
         data = reply.get("data") or {}
-        return f"banned {ip} ttl={data.get('ttl_sec', ttl)} backend=helper"
+        effective_ttl = data.get("ttl_sec", ttl)
+        return (
+            f"banned {ip} ttl={effective_ttl} backend=helper"
+            if effective_ttl is not None
+            else f"banned {ip} permanent backend=helper"
+        )
 
     def unban_ip(self, ip: str, dry_run: bool = False) -> str:
         from sysspectogram.net_ip import parse_ban_target
@@ -177,7 +204,10 @@ class NoneBanBackend:
     def is_never_ban(self, ip: str) -> bool:
         return False
 
-    def ban_ip(self, ip: str, ttl_sec: float | None = 3600.0, dry_run: bool = False) -> str:
+    def ban_ip(
+        self, ip: str, ttl_sec: float | None = 3600.0, dry_run: bool = False,
+        *, allow_active_ssh: bool = False, permanent: bool = False,
+    ) -> str:
         if dry_run:
             return f"dry-run ban {ip} ttl={ttl_sec} backend=none"
         return "nft failed: no privileges (install helper and join group sysspectogram)"

@@ -102,11 +102,8 @@ impl CrossViewMonitor {
             return None;
         }
         // Ignore noisy virtual modules sometimes only in one view
-        let ignore = |n: &str| {
-            n.starts_with("module_")
-                || n == "firmware_class"
-                || n.contains("rfkill")
-        };
+        let ignore =
+            |n: &str| n.starts_with("module_") || n == "firmware_class" || n.contains("rfkill");
         let sysfs: HashSet<_> = sysfs.into_iter().filter(|n| !ignore(n)).collect();
         let proc: HashSet<_> = proc.into_iter().filter(|n| !ignore(n)).collect();
         let diff = diff_sets(&sysfs, &proc);

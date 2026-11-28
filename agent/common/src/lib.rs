@@ -10,6 +10,7 @@ pub const KIND_OPENAT: u8 = 2;
 pub const KIND_MODULE: u8 = 3;
 pub const KIND_KILL: u8 = 4;
 pub const KIND_SETUID: u8 = 5;
+pub const KIND_CONNECT: u8 = 6;
 
 /// Fixed-size event pushed through RingBuf / PerfEventArray.
 #[repr(C)]

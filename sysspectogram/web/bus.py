@@ -50,6 +50,18 @@ class LiveBus:
         self.kirk_trust: str = "best-effort"
         self.kirk_isolated: bool = False
         self.kirk_details: list[str] = []
+        self.agent_metrics: dict[str, Any] = {
+            "enabled": False,
+            "last_sample_ts": None,
+            "received": 0,
+            "invalid": 0,
+            "rate_limited": 0,
+            "shadow_enabled": False,
+            "sample_interval_ms": None,
+            "callback_ms": None,
+            "stale_after_seconds": 3.0,
+            "shadow": {},
+        }
 
     def set_kirk(
         self,
@@ -75,6 +87,34 @@ class LiveBus:
     def set_processes(self, procs: list[dict[str, Any]]) -> None:
         with self._lock:
             self.processes = list(procs[:12])
+
+    def set_agent_runtime(
+        self,
+        *,
+        enabled: bool,
+        last_sample_ts: float | None,
+        received: int,
+        invalid: int,
+        rate_limited: int = 0,
+        shadow_enabled: bool = False,
+        sample_interval_ms: float | None,
+        callback_ms: float | None,
+        shadow: dict[str, int],
+        stale_after_seconds: float = 3.0,
+    ) -> None:
+        with self._lock:
+            self.agent_metrics = {
+                "enabled": bool(enabled),
+                "last_sample_ts": last_sample_ts,
+                "received": max(0, int(received)),
+                "invalid": max(0, int(invalid)),
+                "rate_limited": max(0, int(rate_limited)),
+                "shadow_enabled": bool(shadow_enabled),
+                "sample_interval_ms": sample_interval_ms,
+                "callback_ms": callback_ms,
+                "stale_after_seconds": max(0.1, float(stale_after_seconds)),
+                "shadow": {str(k): max(0, int(v)) for k, v in shadow.items()},
+            }
 
     def push_sample(
         self,
@@ -119,8 +159,23 @@ class LiveBus:
         with self._lock:
             self.alerts.appendleft(alert)
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         with self._lock:
+            captured_at = time.time() if now is None else float(now)
+            agent_metrics = dict(self.agent_metrics)
+            last_sample_ts = agent_metrics["last_sample_ts"]
+            age = max(0.0, captured_at - float(last_sample_ts)) if last_sample_ts is not None else None
+            if not agent_metrics["enabled"]:
+                agent_status = "disabled"
+            elif age is None:
+                agent_status = "awaiting"
+            elif age > agent_metrics["stale_after_seconds"]:
+                agent_status = "stale"
+            else:
+                agent_status = "healthy"
+            agent_metrics["status"] = agent_status
+            agent_metrics["age_seconds"] = age
+            agent_metrics.pop("stale_after_seconds", None)
             return {
                 "host_id": self.host_id,
                 "threshold": self.threshold,
@@ -144,7 +199,8 @@ class LiveBus:
                 "kirk_trust": self.kirk_trust,
                 "kirk_isolated": self.kirk_isolated,
                 "kirk_details": list(self.kirk_details),
-                "ts": time.time(),
+                "agent_metrics": agent_metrics,
+                "ts": captured_at,
             }
 
 

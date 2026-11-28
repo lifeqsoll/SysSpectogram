@@ -105,7 +105,7 @@ def test_overlay_allowlist_matches_schema_and_helper():
 
     schema_keys = {e["key"] for e in load_schema(SCHEMA)["settings"]}
     helper_src = (ROOT / "helper" / "src" / "ops.rs").read_text(encoding="utf-8")
-    helper_keys = set(re.findall(r'\("([a-z_.]+)", Kind::', helper_src))
+    helper_keys = set(re.findall(r'\(\s*"([a-z_.]+)",\s*Kind::', helper_src))
     assert OVERLAY_ALLOWED == schema_keys == helper_keys
 
 

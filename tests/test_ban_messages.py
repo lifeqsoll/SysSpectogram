@@ -44,7 +44,7 @@ def test_on_auto_ban_tg_failed_prefix(monkeypatch, tmp_path):
             return text
 
     class FakeNft:
-        def ban_ip(self, ip, ttl_sec=None, dry_run=False):
+        def ban_ip(self, ip, ttl_sec=None, dry_run=False, *, allow_active_ssh=False):
             return "nft failed: you must be root"
 
     # Minimal exercise of classify path used by guard (unit, not full run_guard).

@@ -57,9 +57,12 @@ jobs:
             --file sysspectogram-agent-x86_64-linux-musl \
             --file sysspectogram-agent-x86_64-linux-musl.sha256
           {
-            (cd dist && sha256sum *)
+            # Write the manifest outside dist while hashing so it cannot hash itself.
+            (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' \
+              | sort -z | xargs -0r sha256sum)
             sha256sum sysspectogram-agent-x86_64-linux-musl sysspectogram-agent-x86_64-linux-musl.sha256
-          } | sort -k2 > dist/SHA256SUMS
+          } | sort -k2 > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" dist/SHA256SUMS
       - name: sign release assets with minisign
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -183,6 +186,7 @@ jobs:
           tar -czf sysspectogram-helper-packaging.tgz \
             packaging/helper/sysspectogram-helper.service \
             packaging/helper/sysusers.conf \
+            packaging/helper/sysspectogram-ban-state.conf \
             packaging/polkit/org.sysspectogram.helper.policy \
             scripts/install-helper-from-release.sh
           sha256sum install-helper-from-release.sh friend-day0.sh sysspectogram-helper-packaging.tgz \
@@ -292,7 +296,9 @@ jobs:
           test -n "$(ls -A dist/desktop)" || { echo "no AppImage/deb produced"; exit 1; }
           # Must NOT be named SHA256SUMS — that name is reserved for wheel/agent
           # (friend-day0 / Install stack / friend_update). Desktop overwrites would break install.
-          (cd dist/desktop && sha256sum * | sort -k2 > SHA256SUMS.desktop)
+          (cd dist/desktop && find . -maxdepth 1 -type f ! -name SHA256SUMS.desktop -printf '%f\0' \
+            | sort -z | xargs -0r sha256sum) | sort -k2 > "$RUNNER_TEMP/SHA256SUMS.desktop"
+          mv "$RUNNER_TEMP/SHA256SUMS.desktop" dist/desktop/SHA256SUMS.desktop
           ls -la dist/desktop
       - name: Sign desktop bundles
         env:
@@ -496,7 +502,8 @@ jobs:
         run: |
           mkdir -p dist
           if ls dist/profile-*.tar.gz 1>/dev/null 2>&1; then
-            sha256sum dist/profile-*.tar.gz | tee dist/SHA256SUMS.profiles
+            (cd dist && sha256sum profile-*.tar.gz | sort -k2) > "$RUNNER_TEMP/SHA256SUMS.profiles"
+            mv "$RUNNER_TEMP/SHA256SUMS.profiles" dist/SHA256SUMS.profiles
           else
             echo "no packs in dist/ - build on builder PC via role-lab / pack-role.sh"
           fi

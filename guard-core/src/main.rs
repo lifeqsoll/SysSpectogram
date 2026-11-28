@@ -11,7 +11,11 @@ use sysspectogram_guard_core::rules::{RuleEngine, RuleEngineConfig};
 use sysspectogram_guard_core::{auth, flow, metrics, render, response, risk, SCHEMA_VERSION};
 
 #[derive(Parser, Debug)]
-#[command(name = "sysspectogram-guard-core", version, about = "Guard metrics/alert control-plane")]
+#[command(
+    name = "sysspectogram-guard-core",
+    version,
+    about = "Guard metrics/alert control-plane"
+)]
 struct Cli {
     /// Emit one metrics JSON line and exit (same as `metrics`).
     #[arg(long)]
@@ -184,7 +188,10 @@ fn handle_client(stream: UnixStream, engine: Arc<Mutex<RuleEngine>>) -> Result<(
                 json!({"ok": true, "alert": alert})
             }
             "decide_risk" => {
-                let host = req.get("host_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let host = req
+                    .get("host_score")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
                 let agent = req.get("agent_score").and_then(|v| v.as_f64());
                 let age = req.get("agent_age_sec").and_then(|v| v.as_f64());
                 let host_thr = req
@@ -195,8 +202,14 @@ fn handle_client(stream: UnixStream, engine: Arc<Mutex<RuleEngine>>) -> Result<(
                     .get("risk_threshold")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.7);
-                let hw = req.get("host_weight").and_then(|v| v.as_f64()).unwrap_or(0.6);
-                let aw = req.get("agent_weight").and_then(|v| v.as_f64()).unwrap_or(0.4);
+                let hw = req
+                    .get("host_weight")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.6);
+                let aw = req
+                    .get("agent_weight")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.4);
                 let hl = req
                     .get("agent_half_life_sec")
                     .and_then(|v| v.as_f64())
@@ -220,7 +233,10 @@ fn handle_client(stream: UnixStream, engine: Arc<Mutex<RuleEngine>>) -> Result<(
             "ban" => {
                 let ip = req.get("ip").and_then(|v| v.as_str()).unwrap_or("");
                 let ttl = req.get("ttl_sec").and_then(|v| v.as_i64()).unwrap_or(3600);
-                let dry = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+                let dry = req
+                    .get("dry_run")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let msg = response::ban_via_helper(ip, ttl, dry, None);
                 json!({"ok": true, "message": msg})
             }
@@ -259,7 +275,9 @@ fn handle_client(stream: UnixStream, engine: Arc<Mutex<RuleEngine>>) -> Result<(
         };
         let mut out = serde_json::to_string(&resp).map_err(|e| e.to_string())?;
         out.push('\n');
-        writer.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+        writer
+            .write_all(out.as_bytes())
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -324,7 +342,9 @@ fn load_points(raw: &str) -> Result<Vec<(f64, f64)>, String> {
         fs::read_to_string(raw).map_err(|err| err.to_string())?
     };
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
-    let arr = value.as_array().ok_or_else(|| "points must be a JSON array".to_string())?;
+    let arr = value
+        .as_array()
+        .ok_or_else(|| "points must be a JSON array".to_string())?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         if let Some(pair) = item.as_array() {
