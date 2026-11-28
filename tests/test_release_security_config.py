@@ -33,5 +33,6 @@ def test_all_release_install_paths_install_lock_tmpfiles_config():
 def test_release_verification_uses_independently_pinned_public_key():
     guide = (ROOT / "docs/RELEASE_v1.6.0.md").read_text()
 
-    assert "independently trusted, pinned value in [INSTALL](INSTALL.md)" in guide
+    assert "independently of the release assets" in guide
+    assert "RWQpTS7f641bPCuKPgJc2mbA/oBkH2Yen4gN1JTofbwvyfbS6yYmLD8F" in guide
     assert "from the same release page" not in guide

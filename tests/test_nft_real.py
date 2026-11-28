@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +30,36 @@ skip_no_priv = pytest.mark.skipif(
     not _can_run_nft_real(),
     reason="needs root + nft (use: sudo unshare -n pytest -m nft_real)",
 )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _ensure_shared_ban_lock_for_real_nft():
+    """Mirror systemd-tmpfiles setup for root tests running in a fresh CI VM."""
+    if not _can_run_nft_real():
+        yield
+        return
+
+    lock_path = Path("/run/lock/sysspectogram-ban-state.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    created = False
+    try:
+        fd = os.open(lock_path, flags | os.O_CREAT | os.O_EXCL, 0o660)
+        created = True
+    except FileExistsError:
+        fd = os.open(lock_path, flags)
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0:
+            pytest.fail("shared ban-state lock must be a root-owned regular file")
+        if created:
+            os.fchmod(fd, 0o660)
+            os.fchown(fd, 0, 0)
+        elif metadata.st_mode & 0o007 or metadata.st_mode & 0o060 != 0o060:
+            pytest.fail("existing shared ban-state lock has unsafe permissions")
+        yield
+    finally:
+        os.close(fd)
 
 
 @skip_no_priv
