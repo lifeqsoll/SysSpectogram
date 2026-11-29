@@ -116,7 +116,7 @@ python -m sysspectogram guard --telegram --dry-run
 
 - **Control Center** — простой режим и Advanced: главная, графики, алерты, настройки, вкладка **Флот**; светлая/тёмная тема; EN/RU; мастер первого запуска
 - **Флот (несколько VPS)** — с админского ПК: SSH, одноразовый pair-код и device token; статус, массовый unlock, Attack L2–L3, профили и граф зависимостей ([FLEET.md](docs/FLEET.md))
-- **Telegram** (и по желанию web) — понятные алерты, `/charts`, Ban/Kill после unlock; для флота — отдельный hub-бот; web по умолчанию выключен
+- **Telegram** (и по желанию web) — понятные алерты с Explain / Agent log / System journal, команды `/logs` и `/analytics`, настройка порога score уведомлений агента; Ban/Kill после unlock; web по умолчанию выключен
 - **Guard и Rust-агент** — периметр, FIM/целостность процессов, опциональная eBPF/procfs телеметрия connect и сравнение Rust-метрик с Python; ML-путь остаётся на Python
 - **Разбор инцидентов** — нормализованные event ID и provenance, ограниченная история, опциональные evidence-бандлы с SHA-256 и спектрограммы с часами `HH:MM:SS`
 - **Helper** — polkit / группа: настройки, служба, баны

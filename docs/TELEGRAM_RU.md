@@ -65,10 +65,20 @@ TELEGRAM_API_PROXY=http://127.0.0.1:1080
 
 Группы: `internet_noise` выкл.; `port_scans`, `ssh_auth`, `egress_dns`, `host_ml`, `agent_critical` вкл.; `agent_ebpf` выкл. Persist: `state/telegram_notify.json`. Подробнее: [TELEGRAM.md](TELEGRAM.md).
 
+В уведомлениях агента есть кнопки **Explain**, **Agent log** и **System journal** (интерфейс и ответы на английском). Журнал ограничен PID события и окном ±2 минуты. Из логов показываются только выбранные поля; целые файлы и командные строки процессов бот не отправляет.
+
+| Команда | Назначение |
+| --- | --- |
+| `/logs [agent|perimeter|alerts] [1..20]` | последние записи выбранного JSONL-журнала |
+| `/analytics [hours]` | сводка severity/rule/process за 1–168 часов; не более 1 МиБ и 2 000 записей на файл, обрезание помечается |
+| `/agent` | менять порог score для обычных Telegram-уведомлений агента шагом 0.05 |
+
+Порог начинается со значения `agent.score_threshold` (по умолчанию `0.65`) и сохраняется в `state/agent_runtime.json` с доступом только владельцу файла. Диапазон — `0.30`–`0.95`: ниже — больше уведомлений, выше — меньше. Это влияет только на Telegram-уведомления, не на обнаружение или автоматические ответы. Для чтения systemd-журнала нужны соответствующие права у пользователя guard.
+
 ## Slash-команды
 
 ### Статус
-`/ping` `/help` `/start` `/menu` `/notify` `/version` `/status` `/digest` `/last [n]` `/recipes`
+`/ping` `/help` `/start` `/menu` `/notify` `/version` `/status` `/digest` `/last [n]` `/logs` `/analytics` `/agent` `/recipes`
 
 ### Аудит хоста (= CLI `audit`)
 | Команда | Смысл |
@@ -95,6 +105,8 @@ TELEGRAM_API_PROXY=http://127.0.0.1:1080
 
 Ban / Allowlist / Mute / Recon / Shield / Kill / Ignore / Report / Lockdown.  
 Разрушительное — только после YES/NO (HMAC-токен, одноразовый).
+
+Для событий агента добавлены **Explain**, **Agent log** и **System journal**: кнопки запрашивают краткий контекст события и связанные журнальные записи.
 
 ## Безопасность
 

@@ -107,7 +107,7 @@ The ban command's missing or `null` TTL stays finite. Choose the explicit `perm`
 
 - **Control Center (simple + Advanced)** — Home, Charts, Alerts, Settings, **Fleet**; light/dark; EN/RU; first-run wizard
 - **Fleet (many VPS)** — SSH + pair + device token; status / unlock-locked / Attack L2–L3 / profiles / graph ([FLEET.md](docs/FLEET.md))
-- **Telegram + optional web** — Clear alerts; `/charts`; Ban/Kill after console unlock; optional fleet hub bot; web off by default
+- **Telegram + optional web** — Clear alerts with Explain / Agent log / System journal; `/logs`, `/analytics`, live agent notification threshold; Ban/Kill after console unlock; web off by default
 - **Guard + Rust agent** — Perimeter, FIM/process integrity, optional eBPF/procfs connect telemetry, and versioned metrics shadow comparison; Python remains the host-ML input
 - **Incident investigation** — normalized event IDs and provenance, bounded incident history, optional digest-verified evidence, and wall-clock spectrogram labels
 - **Privileged helper** — polkit / group allowlist for settings / service / signed bans

@@ -27,6 +27,9 @@ Status:
 /ping /help /menu /version /status /digest /last [n]
 /labels             # process label rules (As normal/anomaly)
 /dashboard          # open live Mini App (needs WEBAPP_URL)
+/logs [agent|perimeter|alerts] [1..20]
+/analytics [hours]  # recent log summary, 1..168 hours
+/agent              # tune routine agent Telegram score threshold
 /unlock <code>      # host pairing code (alphanumeric, ~5 min; then session stays open)
 /lock               # re-lock control plane
 
@@ -52,6 +55,7 @@ Recipes:
 /recipes
 
 Destructive = inline YES/NO. No shell from phone.
+New agent context controls, their buttons, and replies are in English.
 train / build-dataset — terminal only (see /recipes).
 """
 
@@ -157,10 +161,36 @@ class TelegramBot:
         allowed_user_ids: set[str] | list[str] | None = None,
         tg_cfg: dict | None = None,
         config: dict | None = None,
+        agent_settings=None,
+        log_paths: dict[str, Path] | None = None,
     ) -> None:
         self.client = client
         self.watcher = watcher
         self.config = dict(config or {})
+        from sysspectogram.config import resolve_runtime_path
+        from sysspectogram.telegram_agent_settings import AgentTelegramSettings
+
+        agent_cfg = dict(self.config.get("agent") or {})
+        if agent_settings is None:
+            agent_settings = AgentTelegramSettings.load(
+                resolve_runtime_path("state/agent_runtime.json"),
+                float(agent_cfg.get("score_threshold", 0.65)),
+            )
+        self.agent_settings = agent_settings
+        if log_paths is None:
+            alert_cfg = dict(self.config.get("alerts") or {})
+            alert_path = "reports/alerts.jsonl"
+            for sink in alert_cfg.get("sinks") or ():
+                if isinstance(sink, dict) and str(sink.get("type") or "") == "file":
+                    alert_path = str(sink.get("path") or alert_path)
+                    break
+            per_cfg = dict(self.config.get("perimeter") or {})
+            log_paths = {
+                "agent": resolve_runtime_path(str(agent_cfg.get("jsonl") or "reports/agent.jsonl")),
+                "perimeter": resolve_runtime_path(str(per_cfg.get("jsonl_out") or "reports/perimeter.jsonl")),
+                "alerts": resolve_runtime_path(alert_path),
+            }
+        self.log_paths = {str(name): Path(path) for name, path in log_paths.items()}
         if nft is not None:
             self.nft = nft
         else:
@@ -643,11 +673,85 @@ class TelegramBot:
                 "ignore", {"pid": int(pid) if pid else 0, "rule": rid}
             )
             rows.append([_btn("Ignore alert", f"do|{tign}")])
+        try:
+            event_ts = float(getattr(alert, "ts", None) or time.time())
+        except (TypeError, ValueError, OverflowError):
+            event_ts = time.time()
+        event_payload = {
+            "event_id": str(getattr(alert, "event_id", "") or "")[:96],
+            "pid": int(pid) if pid and str(pid).isdigit() else 0,
+            "ts": event_ts,
+            "rule": str(rid)[:64],
+            "severity": str(sev)[:24],
+            "message": str(msg or "")[:300],
+            "comm": str(live_comm or comm or "")[:64],
+            "path": str(path or "")[:200],
+            "score": extras.get("agent_score"),
+        }
+        rows.append(
+            [
+                _btn("Explain", f"view|{self.tokens.issue('agent_explain', event_payload)}"),
+                _btn("Agent log", f"view|{self.tokens.issue('agent_log', event_payload)}"),
+                _btn("System journal", f"view|{self.tokens.issue('journal_pid', event_payload)}"),
+            ]
+        )
         text = "\n".join(lines)
         if png:
             self.client.send_photo_bytes(png, caption=text[:900], reply_markup=_markup(rows))
         else:
             self.client.send_message(text, reply_markup=_markup(rows))
+
+    def _agent_context_text(self, action: str, payload: dict[str, Any]) -> str:
+        from sysspectogram.telegram_logs import (
+            format_record,
+            journal_for_pid,
+            related_agent_records,
+        )
+
+        try:
+            pid = int(payload.get("pid") or 0)
+        except (TypeError, ValueError, OverflowError):
+            pid = 0
+        try:
+            event_ts = float(payload.get("ts") or 0)
+        except (TypeError, ValueError, OverflowError):
+            event_ts = 0.0
+        if action == "journal_pid":
+            return journal_for_pid(pid, event_ts)
+        if action == "agent_log":
+            path = self.log_paths.get("agent")
+            if path is None:
+                return "No agent log path is configured."
+            rows = related_agent_records(
+                path,
+                event_id=str(payload.get("event_id") or ""),
+                pid=pid,
+                event_ts=event_ts,
+            )
+            if not rows:
+                return "No matching agent JSONL records found for this event. Use /logs agent to inspect recent entries."
+            return "Agent event log (matched by event ID or PID/time):\n" + "\n".join(
+                format_record(row) for row in rows
+            )
+
+        rule = str(payload.get("rule") or "agent")[:64]
+        message = str(payload.get("message") or "")[:300]
+        info = describe(rule, message, lang="en")  # type: ignore[arg-type]
+        lines = [
+            "Agent event analysis",
+            f"Rule: {rule} | severity: {payload.get('severity') or 'unknown'}",
+            f"Process: {' '.join(str(payload.get('comm') or 'unknown').split())[:64]} | PID: {pid or 'unknown'}",
+            f"Path: {' '.join(str(payload.get('path') or 'unknown').split())[:200]}",
+            f"What it means: {info.what}",
+            f"Recommended check: {info.action}",
+        ]
+        if payload.get("score") is not None:
+            lines.append(f"Agent score: {payload.get('score')}")
+        if Path(str(payload.get("path") or "")).name.startswith("etilqs_"):
+            lines.append(
+                "Context: etilqs_ is a common SQLite temporary-file prefix. This can be normal for Python applications using SQLite; verify the process and parent before acting."
+            )
+        return "\n".join(lines)
 
     def send_host_alert(
         self,
@@ -732,6 +836,7 @@ class TelegramBot:
             [_btn("Status", "menu|status"), _btn("Audit", "menu|audit"), _btn("Charts", "menu|charts")],
             [_btn("Panel", "menu|panel"), _btn("Score", "menu|score"), _btn("Ports", "menu|ports")],
             [_btn("Bans", "menu|bans"), _btn("Digest", "menu|digest"), _btn("Notify", "menu|notify")],
+            [_btn("Logs", "menu|logs"), _btn("Analytics", "menu|analytics"), _btn("Agent", "menu|agent")],
             [_btn("Help", "menu|help")],
         ]
         if self.webapp_url:
@@ -769,6 +874,52 @@ class TelegramBot:
 
     def _notify_text(self, *, detail: bool = False) -> str:
         return "\n".join(self.notify_prefs.summary_lines(lang=self.lang, detail=detail))
+
+    def _agent_settings_markup(self) -> dict:
+        return _markup([[_btn("− 0.05", "agent|adjust|-1"), _btn("+ 0.05", "agent|adjust|1")]])
+
+    def _cmd_agent(self, chat_id: str) -> None:
+        self.client.send_message(
+            self.prefix(self.agent_settings.render()),
+            chat_id=chat_id,
+            reply_markup=self._agent_settings_markup(),
+        )
+
+    def _cmd_logs(self, args: list[str], chat_id: str) -> None:
+        from sysspectogram.telegram_logs import format_recent_records
+
+        source = args[0].lower() if args else "agent"
+        if source not in {"agent", "perimeter", "alerts"}:
+            self.client.send_message(self.prefix("Usage: /logs [agent|perimeter|alerts] [1..20]"), chat_id=chat_id)
+            return
+        count = 10
+        if len(args) > 1:
+            try:
+                count = int(args[1])
+            except ValueError:
+                count = 0
+        if not 1 <= count <= 20:
+            self.client.send_message(self.prefix("Record count must be between 1 and 20."), chat_id=chat_id)
+            return
+        path = self.log_paths.get(source)
+        result = format_recent_records(path, limit=count) if path else "No log path is configured for this source."
+        self.client.send_message(self.prefix(f"{source.title()} log:\n{result}"), chat_id=chat_id)
+
+    def _cmd_analytics(self, args: list[str], chat_id: str) -> None:
+        from sysspectogram.telegram_logs import summarize_logs
+
+        hours = 24
+        if args:
+            try:
+                hours = int(args[0])
+            except ValueError:
+                hours = 0
+        if not 1 <= hours <= 168:
+            self.client.send_message(self.prefix("Usage: /analytics [hours: 1..168]"), chat_id=chat_id)
+            return
+        now = time.time()
+        report = summarize_logs(self.log_paths, since_ts=now - hours * 3600, now_ts=now)
+        self.client.send_message(self.prefix(f"Log analytics · last {hours}h\n{report}"), chat_id=chat_id)
 
     def handle_command(
         self,
@@ -902,6 +1053,12 @@ class TelegramBot:
                 )
             elif cmd == "/digest":
                 self.client.send_message(self.prefix(self._digest_text()), chat_id=chat_id)
+            elif cmd == "/logs":
+                self._cmd_logs(args, chat_id)
+            elif cmd == "/analytics":
+                self._cmd_analytics(args, chat_id)
+            elif cmd == "/agent":
+                self._cmd_agent(chat_id)
             elif cmd == "/labels":
                 self.client.send_message(self.prefix(self._labels_text()), chat_id=chat_id)
             elif cmd.startswith("/label-del") or cmd == "/label-del":
@@ -1072,7 +1229,7 @@ class TelegramBot:
         if not self.session_unlocked():
             from sysspectogram.unlock_help import locked_playbook
 
-            if data.startswith("ask|") or data.startswith("ask2|") or data.startswith("yes|") or data.startswith("do|"):
+            if data.startswith(("ask|", "ask2|", "yes|", "do|", "view|", "agent|")):
                 self.client.answer_callback(cq_id, "locked")
                 self.client.send_message(
                     self.prefix(locked_playbook(host_id=self.host_id, lang=self.lang)),
@@ -1099,6 +1256,9 @@ class TelegramBot:
                 "bans": "/bans",
                 "digest": "/digest",
                 "notify": "/notify",
+                "logs": "/logs",
+                "analytics": "/analytics",
+                "agent": "/agent",
                 "recipes": "/recipes",
                 "help": "/help",
             }
@@ -1109,6 +1269,37 @@ class TelegramBot:
                     chat_type=str(chat.get("type") or ""),
                     from_user_id=from_user.get("id"),
                 )
+            return
+        if data.startswith("agent|"):
+            parts = data.split("|")
+            if len(parts) != 3 or parts[1] != "adjust" or parts[2] not in {"-1", "1"}:
+                self.client.answer_callback(cq_id, "invalid control")
+                return
+            try:
+                threshold = self.agent_settings.adjust(int(parts[2]))
+            except (OSError, ValueError) as exc:
+                self.client.answer_callback(cq_id, "save failed")
+                self.client.send_message(self.prefix(f"Could not save agent threshold: {exc}"), chat_id=chat_id)
+                return
+            self.client.answer_callback(cq_id, f"threshold {threshold:.2f}")
+            self.client.send_message(self.prefix(self.agent_settings.render()), chat_id=chat_id, reply_markup=self._agent_settings_markup())
+            return
+        if data.startswith("view|"):
+            token = data.split("|", 1)[1]
+            consumed = self.tokens.consume(token)
+            if consumed is None:
+                self.client.answer_callback(cq_id, "expired")
+                return
+            action, payload = consumed
+            if action not in {"agent_explain", "agent_log", "journal_pid"}:
+                self.client.answer_callback(cq_id, "invalid action")
+                return
+            self.client.answer_callback(cq_id, "loading")
+            try:
+                body = self._agent_context_text(action, payload)
+            except Exception as exc:
+                body = f"Could not load event context: {type(exc).__name__}: {exc}"
+            self.client.send_message(self.prefix(body), chat_id=chat_id)
             return
         if data.startswith("notify|"):
             self._handle_notify_callback(cq_id, data, chat_id)

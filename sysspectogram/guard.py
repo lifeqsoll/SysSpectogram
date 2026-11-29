@@ -347,6 +347,13 @@ def run_guard(
 
     host_cfg = config.get("host", {})
     per_cfg = config.get("perimeter", {})
+    agent_cfg = dict(config.get("agent") or {})
+    from sysspectogram.telegram_agent_settings import AgentTelegramSettings
+
+    agent_telegram_settings = AgentTelegramSettings.load(
+        _resolve("state/agent_runtime.json"),
+        float(agent_cfg.get("score_threshold", 0.65)),
+    )
     mon_cfg = config.get("monitor", {})
     col_cfg = config.get("collector", {})
     tg_cfg = config.get("telegram", {})
@@ -913,6 +920,11 @@ def run_guard(
         _print_unlock(unlock_gate.pending_code)
 
     if want_telegram and client.configured:
+        alert_log_path = _resolve("reports/alerts.jsonl")
+        for sink in (config.get("alerts") or {}).get("sinks") or ():
+            if isinstance(sink, dict) and str(sink.get("type") or "") == "file":
+                alert_log_path = _resolve(sink.get("path") or "reports/alerts.jsonl")
+                break
         bot = TelegramBot(
             client,
             watcher=watcher,
@@ -941,6 +953,12 @@ def run_guard(
             lang=notify_lang,
             allowed_user_ids=parse_allowed_user_ids(tg_cfg),
             tg_cfg=tg_cfg,
+            agent_settings=agent_telegram_settings,
+            log_paths={
+                "agent": _resolve(agent_cfg.get("jsonl") or "reports/agent.jsonl"),
+                "perimeter": _resolve(per_cfg.get("jsonl_out") or "reports/perimeter.jsonl"),
+                "alerts": alert_log_path,
+            },
         )
         if unlock_gate.enabled:
             try:
@@ -2150,7 +2168,6 @@ def run_guard(
             if not spectro_scorer.ready:
                 console.print("[yellow]agent.spectrogram on but no agent_spectro model - off[/]")
                 spectro_scorer = None
-        agent_score_threshold = float(agent_cfg.get("score_threshold", 0.65))
         last_agent_seen = {"ts": time.time()}
         agent_heartbeat_sec = float(agent_cfg.get("heartbeat_sec", 180))
         # After auto_start, wait before first "agent down" alert.
@@ -2324,8 +2341,9 @@ def run_guard(
                         console.print(f"[yellow]kirk isolate failed[/] {exc}")
 
             # Telegram: default quiet. Only push high-signal rules, or when IF is hot.
+            current_agent_score_threshold = float(agent_telegram_settings.threshold)
             notify_tg = _agent_alert_warrants_telegram(
-                str(alert.rule_id), float(ascore), float(agent_score_threshold)
+                str(alert.rule_id), float(ascore), current_agent_score_threshold
             )
             # FIM: require confirm streak before TG (noise control)
             if str(alert.rule_id).startswith("agent_fim_"):
@@ -2366,7 +2384,7 @@ def run_guard(
                 pass
 
             body = str(alert.message)
-            if ascore >= agent_score_threshold and notify_tg:
+            if ascore >= current_agent_score_threshold and notify_tg:
                 body = f"{body}\nagent_score={ascore:.2f} (elevated)"
             if alert.rule_id.startswith("agent_kirk_"):
                 body = f"{body}\nkirk.trust={kirk_status.get('trust')}"
