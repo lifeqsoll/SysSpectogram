@@ -162,14 +162,14 @@
       <nav aria-label="Sections">
         {#if ui.fleetHubOnly}
           {#each HUB_SECTIONS as s (s)}
-            <button class:active={ui.section === s} onclick={() => (ui.section = s)}>
+            <button aria-current={ui.section === s ? 'page' : undefined} class:active={ui.section === s} onclick={() => (ui.section = s)}>
               <Icon name={iconFor(s)} size={18} />
               <span>{t(`nav.${s}`)}</span>
             </button>
           {/each}
         {:else}
           {#each SIMPLE_SECTIONS as s (s)}
-            <button class:active={ui.section === s} onclick={() => (ui.section = s)}>
+            <button aria-current={ui.section === s ? 'page' : undefined} class:active={ui.section === s} onclick={() => (ui.section = s)}>
               <Icon name={iconFor(s)} size={18} />
               <span>{t(`nav.${s}`)}</span>
             </button>
@@ -177,7 +177,7 @@
           {#if ui.advanced}
             <div class="nav-label">Advanced</div>
             {#each ADVANCED_SECTIONS as s (s)}
-              <button class:active={ui.section === s} onclick={() => (ui.section = s)}>
+              <button aria-current={ui.section === s ? 'page' : undefined} class:active={ui.section === s} onclick={() => (ui.section = s)}>
                 <Icon name={iconFor(s)} size={18} />
                 <span>{t(`nav.${s}`)}</span>
               </button>

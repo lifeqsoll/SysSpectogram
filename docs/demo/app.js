@@ -9,90 +9,72 @@
 
   const I18N = {
     en: {
-      simBadge: "SIMULATION — not connected to your machine",
-      tagline:
-        "Press a scenario. Watch metrics, fuse risk, and Telegram-style alerts — friend path (AppImage / VPS menu), without touching your host.",
-      chip1: "AppImage / day-0",
-      chip2: "Background protect",
-      chip3: "Never-ban IP",
-      chip4: "ONNX prefer + fuse",
-      chip5: "eBPF musl / TG /notify",
-      ctaTry: "Try scenarios",
-      ctaRelease: "Download latest release",
-      ctaFriend: "Friend path",
-      scenarios: "Scenarios",
-      asideNote:
-        "Synthetic load only. Real product v1.5.0: AppImage or <code>friend-day0.sh</code> on a VPS.",
-      trainTitle: "Train pipeline (fake)",
-      liveStage: "Live stage",
-      heatTitle: "Fake spectrogram window",
-      heatCaption:
-        "60×N synthetic window. Real product: your collect CSV + trained artifacts (ONNX prefer); preview with <code>build-dataset --png</code>.",
-      alertTitle: 'Alert feed <span class="like-tg">(as Telegram would)</span>',
-      footer:
-        "Ready for the real thing? AppImage / <code>friend-day0.sh</code> → onboarding → background protect. Buttons here are fake — real Ban / Kill need console <code>/unlock</code>.",
-      emptyAlert: "No alerts yet — pick a scenario.",
+      simBadge: "Simulation · no host connected", download: "Download", scenarios: "Scenarios",
+      trainTitle: "Training simulation", risk: "Risk", cpu: "CPU", mem: "Memory", net: "Network",
+      heatTitle: "Spectrogram", low: "Low", high: "High", now: "Now",
+      alertTitle: "Alert feed", emptyAlert: "No alerts. Select a scenario to see what triggers one.",
     },
     ru: {
-      simBadge: "СИМУЛЯЦИЯ — не подключено к вашей машине",
-      tagline:
-        "Выберите сценарий. Метрики, fuse risk и алерты как в Telegram — friend path (AppImage / меню на VPS), без доступа к хосту.",
-      chip1: "AppImage / day-0",
-      chip2: "Фоновая защита",
-      chip3: "Never-ban IP",
-      chip4: "ONNX prefer + fuse",
-      chip5: "eBPF musl / TG /notify",
-      ctaTry: "Сценарии",
-      ctaRelease: "Скачать последний релиз",
-      ctaFriend: "Friend path",
-      scenarios: "Сценарии",
-      asideNote:
-        "Только синтетика. Реальный продукт v1.5.0: AppImage или <code>friend-day0.sh</code> на VPS.",
-      trainTitle: "Train pipeline (фейк)",
-      liveStage: "Live stage",
-      heatTitle: "Фейковое окно спектрограммы",
-      heatCaption:
-        "Синтетическое окно 60×N. В продукте — ваш CSV + артефакты (ONNX prefer); превью: <code>build-dataset --png</code>.",
-      alertTitle: 'Лента алертов <span class="like-tg">(как в Telegram)</span>',
-      footer:
-        "Готовы к реальному? AppImage / <code>friend-day0.sh</code> → онбординг → фоновая защита. Кнопки здесь фейк — Ban / Kill только после <code>/unlock</code>.",
-      emptyAlert: "Алертов пока нет — выберите сценарий.",
+      simBadge: "Симуляция без доступа к хосту", download: "Скачать", scenarios: "Сценарии",
+      trainTitle: "Симуляция обучения", risk: "Риск", cpu: "Процессор", mem: "Память", net: "Сеть",
+      heatTitle: "Спектрограмма", low: "Мин.", high: "Макс.", now: "Сейчас",
+      alertTitle: "Оповещения", emptyAlert: "Оповещений нет. Выберите сценарий, чтобы увидеть причину срабатывания.",
     },
   };
 
+  const names = {
+    idle: ["Idle / Reset", "Сброс нагрузки"], cpu: ["CPU miner", "Майнер на CPU"],
+    mem: ["Memory pressure", "Нехватка памяти"], net: ["Network flood", "Сетевой флуд"],
+    brute: ["SSH brute force", "Перебор паролей SSH"], scan: ["Port scan", "Сканирование портов"],
+    flood: ["Inbound flood", "Входящий флуд"], neverban: ["Never-ban", "Исключение из бана"],
+    protect: ["Background protection", "Фоновая защита"], egress: ["Egress denylist", "Запрет исходящих"],
+    root: ["Unexpected root", "Неожиданный root"], ssh: ["Unexpected SSH", "Новый сеанс SSH"],
+    kirk: ["Hidden module", "Скрытый модуль"], ebpf: ["eBPF file access", "Доступ к файлу (eBPF)"],
+    notify: ["Telegram filter", "Фильтр Telegram"], onnx: ["ONNX fallback", "Резервный режим ONNX"],
+    train: ["Train model", "Обучение модели"],
+  };
+
   let lang = "en";
+  const picker = document.getElementById("scenario-select");
+
+  function updateTitle() {
+    const idle = lang === "ru" ? "Фоновая нагрузка" : "Idle baseline";
+    document.getElementById("pattern-label").textContent =
+      state.scenario === "idle" ? idle : names[state.scenario][Number(lang === "ru")];
+  }
 
   function applyI18n() {
-    const pack = I18N[lang] || I18N.en;
+    const pack = I18N[lang];
     document.documentElement.lang = lang;
     document.querySelectorAll("[data-i18n]").forEach((el) => {
-      const key = el.getAttribute("data-i18n");
-      const val = pack[key];
-      if (!val) return;
-      if (val.includes("<")) el.innerHTML = val;
-      else el.textContent = val;
+      el.textContent = pack[el.dataset.i18n];
     });
+    picker.replaceChildren();
+    picker.setAttribute("aria-label", pack.scenarios);
+    document.querySelectorAll(".scenario").forEach((btn) => {
+      const key = btn.dataset.scenario;
+      btn.textContent = names[key][Number(lang === "ru")];
+      picker.add(new Option(btn.textContent, key));
+    });
+    picker.value = state.scenario;
+    updateTitle();
     const empty = document.querySelector("#alerts .alert.empty");
     if (empty) empty.textContent = pack.emptyAlert;
   }
 
   const SCENARIOS = {
     idle: {
-      label: "idle baseline",
       cpu: [8, 4],
       mem: [32, 2],
       net: [40, 15],
       score: [0.1, 0.05],
-      amplify: null,
       alert: null,
     },
     cpu: {
-      label: "CPU spike / compute",
       cpu: [88, 6],
       mem: [38, 3],
       net: [55, 20],
       score: [0.91, 0.03],
-      amplify: "cpu",
       pills: { mode: "mode: observe" },
       alert: {
         severity: "high",
@@ -103,12 +85,10 @@
       },
     },
     mem: {
-      label: "memory pressure",
       cpu: [22, 5],
       mem: [86, 4],
       net: [48, 18],
       score: [0.84, 0.04],
-      amplify: "mem",
       alert: {
         severity: "high",
         kind: "host",
@@ -118,12 +98,10 @@
       },
     },
     net: {
-      label: "network flood",
       cpu: [28, 6],
       mem: [40, 3],
       net: [4200, 400],
       score: [0.87, 0.04],
-      amplify: "net",
       alert: {
         severity: "high",
         kind: "host",
@@ -133,12 +111,10 @@
       },
     },
     brute: {
-      label: "SSH brute (perimeter)",
       cpu: [12, 4],
       mem: [34, 2],
       net: [90, 25],
       score: [0.18, 0.05],
-      amplify: null,
       pills: { mode: "mode: shield" },
       alert: {
         severity: "critical",
@@ -150,12 +126,10 @@
       },
     },
     scan: {
-      label: "port scan (per-source)",
       cpu: [15, 4],
       mem: [35, 2],
       net: [220, 50],
       score: [0.24, 0.05],
-      amplify: "net",
       pills: { mode: "mode: shield" },
       alert: {
         severity: "high",
@@ -168,12 +142,10 @@
       },
     },
     flood: {
-      label: "inbound flood (perimeter)",
       cpu: [22, 5],
       mem: [38, 3],
       net: [3800, 350],
       score: [0.31, 0.06],
-      amplify: "net",
       pills: { mode: "mode: shield" },
       alert: {
         severity: "critical",
@@ -186,12 +158,10 @@
       },
     },
     egress: {
-      label: "egress denylist",
       cpu: [14, 4],
       mem: [35, 2],
       net: [180, 40],
       score: [0.22, 0.05],
-      amplify: "net",
       pills: { mode: "mode: shield" },
       alert: {
         severity: "critical",
@@ -204,12 +174,10 @@
       },
     },
     root: {
-      label: "unexpected root (agent)",
       cpu: [16, 4],
       mem: [36, 2],
       net: [60, 20],
       score: [0.72, 0.05],
-      amplify: "cpu",
       pills: { root: "root_watch: ALERT", agent: "agent: up · HMAC ok" },
       alert: {
         severity: "critical",
@@ -220,12 +188,10 @@
       },
     },
     ssh: {
-      label: "unexpected SSH session",
       cpu: [11, 3],
       mem: [34, 2],
       net: [75, 22],
       score: [0.28, 0.05],
-      amplify: null,
       pills: { sess: "sessions: ALERT", mode: "mode: shield" },
       alert: {
         severity: "high",
@@ -236,12 +202,10 @@
       },
     },
     kirk: {
-      label: "kirk module hide",
       cpu: [18, 5],
       mem: [37, 3],
       net: [50, 15],
       score: [0.95, 0.02],
-      amplify: "cpu",
       pills: { trust: "kirk: best-effort", agent: "agent: CRITICAL · HMAC" },
       alert: {
         severity: "critical",
@@ -252,12 +216,10 @@
       },
     },
     ebpf: {
-      label: "eBPF sensitive openat",
       cpu: [20, 5],
       mem: [36, 2],
       net: [55, 18],
       score: [0.68, 0.04],
-      amplify: "mem",
       pills: { agent: "agent: ebpf · HMAC" },
       alert: {
         severity: "high",
@@ -268,21 +230,17 @@
       },
     },
     train: {
-      label: "training pipeline (fake)",
       cpu: [45, 8],
       mem: [55, 4],
       net: [70, 20],
       score: [0.35, 0.08],
-      amplify: "cpu",
       alert: null,
     },
     neverban: {
-      label: "never-ban skip (friend)",
       cpu: [14, 4],
       mem: [34, 2],
       net: [95, 25],
       score: [0.2, 0.05],
-      amplify: null,
       pills: {
         mode: "mode: shield",
         never: "never-ban: 198.51.100.20/32",
@@ -299,12 +257,10 @@
       },
     },
     protect: {
-      label: "background protect ON",
       cpu: [10, 3],
       mem: [33, 2],
       net: [45, 15],
       score: [0.14, 0.04],
-      amplify: null,
       pills: {
         mode: "mode: shield",
         protect: "protect: systemd --user",
@@ -320,12 +276,10 @@
       },
     },
     notify: {
-      label: "TG /notify filter",
       cpu: [11, 3],
       mem: [33, 2],
       net: [70, 20],
       score: [0.16, 0.04],
-      amplify: null,
       pills: {
         mode: "mode: shield",
         notify: "notify: quiet · no noise",
@@ -340,12 +294,10 @@
       },
     },
     onnx: {
-      label: "ONNX prefer / metrics-only",
       cpu: [18, 5],
       mem: [40, 3],
       net: [65, 18],
       score: [0.42, 0.06],
-      amplify: "cpu",
       runtime: "metrics-only",
       pills: {
         runtime: "runtime: metrics-only",
@@ -387,20 +339,18 @@
     return Math.max(0, mean + randn() * std);
   }
 
-  function makeSeries(fill) {
-    return Array.from({ length: WINDOW }, () => fill);
+  function makeSeries(metric) {
+    return Array.from({ length: WINDOW }, () => sample(SCENARIOS.idle[metric]));
   }
 
   const state = {
     scenario: "idle",
-    cpu: makeSeries(10),
-    mem: makeSeries(32),
-    net: makeSeries(40),
+    cpu: makeSeries("cpu"),
+    mem: makeSeries("mem"),
+    net: makeSeries("net"),
     score: 0.12,
-    tick: 0,
     lastAlertKey: null,
     trainTimer: null,
-    trainRunning: false,
   };
 
   let charts = { cpu: null, mem: null, net: null };
@@ -424,13 +374,14 @@
       },
       options: {
         responsive: true,
+        maintainAspectRatio: false,
         animation: false,
         plugins: { legend: { display: false } },
         scales: {
           x: { display: false },
           y: {
             beginAtZero: true,
-            ticks: { font: { size: 9, family: "IBM Plex Mono" }, color: "#2a3b34" },
+            ticks: { maxTicksLimit: 4, font: { size: 10, family: "monospace" }, color: "#596566" },
             grid: { color: "rgba(20,32,28,0.08)" },
           },
         },
@@ -440,13 +391,14 @@
 
   function initCharts() {
     if (typeof Chart === "undefined") return;
-    charts.cpu = new Chart(document.getElementById("chart-cpu"), chartOpts("#0f766e"));
-    charts.mem = new Chart(document.getElementById("chart-mem"), chartOpts("#c45c26"));
-    charts.net = new Chart(document.getElementById("chart-net"), chartOpts("#1d4e89"));
+    charts.cpu = new Chart(document.getElementById("chart-cpu"), chartOpts("#158577"));
+    charts.mem = new Chart(document.getElementById("chart-mem"), chartOpts("#c17536"));
+    charts.net = new Chart(document.getElementById("chart-net"), chartOpts("#5381bd"));
     pushCharts();
   }
 
   function pushCharts() {
+    showValues(state);
     if (!charts.cpu) return;
     charts.cpu.data.datasets[0].data = state.cpu.slice();
     charts.mem.data.datasets[0].data = state.mem.slice();
@@ -458,43 +410,44 @@
     charts.net.update("none");
   }
 
-  function drawHeatmap() {
-    const canvas = document.getElementById("heatmap");
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    const rows = 12;
-    const cols = WINDOW;
-    const cw = canvas.width;
-    const ch = canvas.height;
-    const cellW = cw / cols;
-    const cellH = ch / rows;
-    const cfg = SCENARIOS[state.scenario];
-
-    ctx.fillStyle = "#0f1a17";
-    ctx.fillRect(0, 0, cw, ch);
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        let v = 0.15 + Math.random() * 0.2;
-        const t = c / cols;
-        if (cfg.amplify === "cpu" && r < 4) v = 0.55 + state.cpu[c] / 140 + Math.random() * 0.15;
-        if (cfg.amplify === "mem" && r >= 4 && r < 7) v = 0.45 + state.mem[c] / 140 + Math.random() * 0.12;
-        if (cfg.amplify === "net" && r >= 7) v = 0.35 + Math.min(1, state.net[c] / 5000) + Math.random() * 0.1;
-        if (!cfg.amplify) v *= 0.7 + 0.2 * Math.sin(t * Math.PI * 2 + r);
-        v = Math.min(1, Math.max(0, v));
-        ctx.fillStyle = heatColor(v);
-        ctx.fillRect(c * cellW, r * cellH, Math.ceil(cellW) + 0.5, Math.ceil(cellH) + 0.5);
-      }
+  function showValues(data) {
+    for (const key of ["cpu", "mem", "net"]) {
+      const value = data[key]?.at(-1);
+      const unit = key === "net" ? (lang === "ru" ? " пак/с" : " pkt/s") : "%";
+      document.getElementById("now-" + key).textContent = Number.isFinite(value)
+        ? value.toFixed(key === "net" ? 0 : 1) + unit : "—";
     }
   }
 
+  function drawHeatmap(data) {
+    const canvas = document.getElementById("heatmap");
+    const ctx = canvas.getContext("2d");
+    const series = [data.cpu || [], data.mem || [], data.net || []];
+    const cols = Math.max(...series.map((row) => row.length));
+    document.getElementById("samples").textContent =
+      lang === "ru" ? "Отсчётов: " + cols : cols + " samples";
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!cols) return;
+    const width = canvas.width / cols;
+    const height = canvas.height / 12;
+    const limits = [100, 100, Math.max(100, ...series[2])];
+    // Four intensity bands per metric, oldest sample on the left.
+    series.forEach((row, i) => {
+      row.forEach((value, j) => {
+        if (!Number.isFinite(value)) return;
+        const level = Math.min(1, Math.max(0, value / limits[i]));
+        for (let band = 0; band < 4; band++) {
+          ctx.fillStyle = heatColor(Math.pow(level, 0.6 + band * 0.45));
+          ctx.fillRect((cols - row.length + j) * width, (i * 4 + band) * height,
+            Math.max(1, width - 1.5), height - (band === 3 ? 5 : 1.5));
+        }
+      });
+    });
+  }
+
   function heatColor(v) {
-    // teal → amber → near-white (not purple)
     const stops = [
-      [15, 30, 28],
-      [15, 118, 110],
-      [196, 140, 38],
-      [240, 248, 240],
+      [16, 44, 49], [21, 107, 108], [62, 187, 157], [241, 207, 99], [236, 104, 49],
     ];
     const x = v * (stops.length - 1);
     const i = Math.min(stops.length - 2, Math.floor(x));
@@ -553,8 +506,15 @@
     state.lastAlertKey = null;
     document.querySelectorAll(".scenario").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.scenario === name);
+      btn.setAttribute("aria-pressed", String(btn.dataset.scenario === name));
     });
-    document.getElementById("pattern-label").textContent = `pattern: ${SCENARIOS[name].label}`;
+    picker.value = name;
+    updateTitle();
+    if (name === "idle") {
+      for (const key of ["cpu", "mem", "net"]) state[key] = makeSeries(key);
+      document.getElementById("alerts").replaceChildren();
+      ensureEmptyAlert();
+    }
     const rt = document.getElementById("runtime-val");
     if (rt) rt.textContent = SCENARIOS[name].runtime || "onnx";
     setPills(SCENARIOS[name]);
@@ -568,10 +528,8 @@
       trainPanel.hidden = true;
     }
 
-    const cfg = SCENARIOS[name];
-    if (cfg.alert) {
-      maybeAlert(true);
-    }
+    tick();
+    if (SCENARIOS[name].alert?.kind !== "host") maybeAlert(true);
   }
 
   function pushPoint(arr, value) {
@@ -581,18 +539,17 @@
 
   function tick() {
     const cfg = SCENARIOS[state.scenario];
-    pushPoint(state.cpu, sample(cfg.cpu));
-    pushPoint(state.mem, sample(cfg.mem));
+    pushPoint(state.cpu, Math.min(100, sample(cfg.cpu)));
+    pushPoint(state.mem, Math.min(100, sample(cfg.mem)));
     pushPoint(state.net, sample(cfg.net));
-    state.score = sample(cfg.score);
-    state.tick += 1;
+    state.score = Math.min(1, sample(cfg.score));
 
     document.getElementById("score-val").textContent = state.score.toFixed(2);
     const scoreEl = document.getElementById("score-val");
     scoreEl.style.color = state.score >= THRESHOLD ? "var(--crit)" : "inherit";
 
     pushCharts();
-    if (state.tick % 2 === 0) drawHeatmap();
+    drawHeatmap(state);
     if (cfg.alert && cfg.alert.kind === "host") maybeAlert(false);
   }
 
@@ -646,18 +603,24 @@
         b.className = "tg-btn";
         b.textContent = label;
         b.addEventListener("click", () => {
-          b.classList.add("clicked");
-          b.textContent = "sim only";
-          setTimeout(() => {
-            b.textContent = label;
-            b.classList.remove("clicked");
-          }, 900);
+          if (label.startsWith("Ignore")) {
+            el.remove();
+            ensureEmptyAlert();
+            return;
+          }
+          // Keep the simulated response with its alert, never send a command.
+          const entry = document.createElement("p");
+          entry.className = "response";
+          entry.textContent = (lang === "ru" ? "Симуляция · " : "Simulation · ") + label;
+          row.before(entry);
+          b.disabled = true;
         });
         row.appendChild(b);
       });
       el.appendChild(row);
     }
     box.prepend(el);
+    box.scrollTop = 0;
     while (box.children.length > 8) box.removeChild(box.lastChild);
   }
 
@@ -676,7 +639,6 @@
       clearInterval(state.trainTimer);
       state.trainTimer = null;
     }
-    state.trainRunning = false;
     document.querySelectorAll("#train-steps li").forEach((li) => {
       li.classList.remove("active", "done");
     });
@@ -686,17 +648,16 @@
 
   function startFakeTrain() {
     stopFakeTrain();
-    state.trainRunning = true;
     const steps = ["collect", "build", "train", "ready"];
     let i = 0;
-    document.getElementById("train-status").textContent = "Starting fake pipeline…";
+    document.getElementById("train-status").textContent = "Starting…";
 
     state.trainTimer = setInterval(() => {
       if (i >= steps.length) {
         clearInterval(state.trainTimer);
         state.trainTimer = null;
         document.getElementById("train-status").textContent =
-          "Done (fake). Clone the repo to train on real CSV.";
+          "Simulation complete";
         pushAlert({
           severity: "medium",
           title: "TRAIN · artifacts ready (simulated)",
@@ -740,12 +701,12 @@
   }
 
   function boot() {
+    picker.addEventListener("change", () => setScenario(picker.value));
     bindUi();
     applyI18n();
     ensureEmptyAlert();
     initCharts();
-    drawHeatmap();
-    setPills(SCENARIOS.idle);
+    setScenario("idle");
     setInterval(tick, TICK_MS);
   }
 

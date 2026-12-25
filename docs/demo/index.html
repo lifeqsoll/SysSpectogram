@@ -3,54 +3,34 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SysSpectogram v1.5.0 — interactive demo</title>
-  <meta name="description" content="Fake interactive demo of SysSpectogram v1.5.0: perimeter, protect, never-ban, ONNX host path, eBPF agent, Telegram. Simulation only — not connected to your machine." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
+  <title>SysSpectogram — interactive demo</title>
+  <meta name="description" content="Interactive demo of SysSpectogram: perimeter, protect, never-ban, ONNX host path, eBPF agent, Telegram. Simulation only — not connected to your machine." />
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="chart.umd.min.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div class="bg-grid" aria-hidden="true"></div>
-  <div class="bg-glow" aria-hidden="true"></div>
-
-  <header class="hero" id="top">
-    <div class="hero-top">
-      <p class="sim-badge" data-i18n="simBadge">SIMULATION — not connected to your machine</p>
-      <div class="lang-toggle" role="group" aria-label="Language">
+  <header class="topbar">
+    <h1 class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M2 13v6m5-11v16m5-21v26m5-19v12m5-16v20m5-14v8"/></svg>SysSpectogram</h1>
+    <p class="sim-badge" data-i18n="simBadge">Simulation · no host connected</p>
+    <a class="download" href="https://github.com/lifeqsoll/SysSpectogram/releases/latest" data-i18n="download">Download</a>
+    <div class="lang-toggle" role="group" aria-label="Language">
         <button type="button" class="lang-btn active" data-lang="en">EN</button>
         <button type="button" class="lang-btn" data-lang="ru">RU</button>
       </div>
-    </div>
-    <h1 class="brand">SysSpectogram <span class="ver">v1.5.0</span></h1>
-    <p class="tagline" data-i18n="tagline">Press a scenario. Watch metrics, fuse risk, and Telegram-style alerts — friend path (AppImage / VPS menu), without touching your host.</p>
-    <ul class="hero-chips" aria-label="highlights">
-      <li data-i18n="chip1">AppImage / day-0</li>
-      <li data-i18n="chip2">Background protect</li>
-      <li data-i18n="chip3">Never-ban IP</li>
-      <li data-i18n="chip4">ONNX prefer + fuse</li>
-      <li data-i18n="chip5">eBPF musl / TG /notify</li>
-    </ul>
-    <div class="hero-ctas">
-      <a class="btn btn-primary" href="#workbench" data-i18n="ctaTry">Try scenarios</a>
-      <a class="btn btn-ghost" href="https://github.com/lifeqsoll/SysSpectogram/releases/latest" rel="noopener" data-i18n="ctaRelease">Download latest release</a>
-      <a class="btn btn-ghost" href="https://github.com/lifeqsoll/SysSpectogram/blob/main/docs/FRIEND.md" rel="noopener" data-i18n="ctaFriend">Friend path</a>
-    </div>
   </header>
 
   <main class="workbench" id="workbench">
     <aside class="scenarios" aria-label="Scenarios">
       <h2 data-i18n="scenarios">Scenarios</h2>
-      <p class="aside-note" data-i18n="asideNote">Synthetic load only. Real product v1.5.0: AppImage or <code>friend-day0.sh</code> on a VPS.</p>
+      <select id="scenario-select" aria-label="Scenario"></select>
       <div class="scenario-grid" role="group">
         <button type="button" class="scenario active" data-scenario="idle">Idle / Reset</button>
         <button type="button" class="scenario" data-scenario="cpu">CPU miner</button>
         <button type="button" class="scenario" data-scenario="mem">Mem pressure</button>
         <button type="button" class="scenario" data-scenario="net">Net flood</button>
         <button type="button" class="scenario" data-scenario="brute">SSH brute</button>
-        <button type="button" class="scenario" data-scenario="scan">Port scan (per-source)</button>
+        <button type="button" class="scenario" data-scenario="scan">Port scan</button>
         <button type="button" class="scenario" data-scenario="flood">Inbound flood</button>
         <button type="button" class="scenario" data-scenario="neverban">Never-ban skip</button>
         <button type="button" class="scenario" data-scenario="protect">Background protect</button>
@@ -61,11 +41,21 @@
         <button type="button" class="scenario" data-scenario="ebpf">eBPF sensitive open</button>
         <button type="button" class="scenario" data-scenario="notify">TG /notify filter</button>
         <button type="button" class="scenario" data-scenario="onnx">ONNX / metrics-only</button>
-        <button type="button" class="scenario scenario-wide" data-scenario="train">Fake train pipeline</button>
+        <button type="button" class="scenario scenario-wide" data-scenario="train">Train model</button>
       </div>
 
+    </aside>
+
+    <section class="stage" aria-label="Live stage">
+      <div class="stage-head">
+        <div>
+          <p class="host-line"><span class="dot"></span>demo-vps / <span id="runtime-val">onnx</span></p>
+          <h2 id="pattern-label">Idle baseline</h2>
+        </div>
+        <div class="risk"><span data-i18n="risk">Risk</span> <strong id="score-val">0.12</strong> / 0.75</div>
+      </div>
       <section class="train-panel" id="train-panel" hidden>
-        <h3 data-i18n="trainTitle">Train pipeline (fake)</h3>
+        <h3 data-i18n="trainTitle">Training simulation</h3>
         <ol class="train-steps" id="train-steps">
           <li data-step="collect">collect metrics CSV</li>
           <li data-step="build">build-dataset windows</li>
@@ -75,17 +65,41 @@
         <div class="train-bar"><div class="train-bar-fill" id="train-bar-fill"></div></div>
         <p class="train-status" id="train-status">Idle</p>
       </section>
-    </aside>
-
-    <section class="stage" aria-label="Live stage">
-      <div class="stage-head">
-        <div>
-          <h2 data-i18n="liveStage">Live stage</h2>
-          <p class="host-line"><span class="dot"></span> host <strong>demo-vps</strong> · runtime <strong id="runtime-val">onnx</strong> · fuse risk <strong id="score-val">0.12</strong> · thr 0.75</p>
+      <div class="charts">
+        <div class="chart-block">
+          <h3 data-i18n="cpu">CPU</h3>
+          <strong id="now-cpu">—</strong>
+          <div class="plot"><canvas id="chart-cpu"></canvas></div>
         </div>
-        <p class="pattern" id="pattern-label">pattern: idle baseline</p>
+        <div class="chart-block">
+          <h3 data-i18n="mem">Memory</h3>
+          <strong id="now-mem">—</strong>
+          <div class="plot"><canvas id="chart-mem"></canvas></div>
+        </div>
+        <div class="chart-block">
+          <h3 data-i18n="net">Network</h3>
+          <strong id="now-net">—</strong>
+          <div class="plot"><canvas id="chart-net"></canvas></div>
+        </div>
       </div>
 
+      <div class="viz-row">
+        <div class="heatmap-wrap">
+          <div class="panel-head">
+            <h3 data-i18n="heatTitle">Spectrogram</h3>
+            <span class="scale"><span data-i18n="low">Low</span><i></i><span data-i18n="high">High</span></span>
+          </div>
+          <div class="heat">
+            <div class="axis"><span>CPU</span><span>RAM</span><span>NET</span></div>
+            <canvas id="heatmap" width="1200" height="288" aria-label="CPU, RAM, NET"></canvas>
+          </div>
+          <div class="timeline"><span id="samples"></span><span data-i18n="now">Now</span></div>
+        </div>
+        <div class="alerts-wrap">
+          <h3 data-i18n="alertTitle">Alert feed</h3>
+          <div class="alerts" id="alerts" aria-live="polite"></div>
+        </div>
+      </div>
       <div class="status-strip" aria-label="Agent status (simulated)">
         <span class="pill ok" id="pill-agent">agent: ebpf · HMAC</span>
         <span class="pill ok" id="pill-trust">kirk: best-effort</span>
@@ -98,41 +112,15 @@
         <span class="pill muted" id="pill-notify">notify: defaults</span>
       </div>
 
-      <div class="charts">
-        <div class="chart-block">
-          <h3>CPU %</h3>
-          <canvas id="chart-cpu" height="120"></canvas>
-        </div>
-        <div class="chart-block">
-          <h3>Mem %</h3>
-          <canvas id="chart-mem" height="120"></canvas>
-        </div>
-        <div class="chart-block">
-          <h3>Net packets/s</h3>
-          <canvas id="chart-net" height="120"></canvas>
-        </div>
-      </div>
-
-      <div class="viz-row">
-        <div class="heatmap-wrap">
-          <h3 data-i18n="heatTitle">Fake spectrogram window</h3>
-          <canvas id="heatmap" width="640" height="200" aria-label="Synthetic metric heatmap"></canvas>
-          <p class="heatmap-caption" data-i18n="heatCaption">60×N synthetic window. Real product: your collect CSV + trained artifacts; preview with <code>build-dataset --png</code>.</p>
-        </div>
-        <div class="alerts-wrap">
-          <h3 data-i18n="alertTitle">Alert feed <span class="like-tg">(as Telegram would)</span></h3>
-          <div class="alerts" id="alerts" aria-live="polite"></div>
-        </div>
-      </div>
     </section>
   </main>
 
   <footer class="footer">
-    <p data-i18n="footer">Ready for the real thing? AppImage / <code>friend-day0.sh</code> → onboarding → background protect. Buttons here are fake — real Ban / Kill need console <code>/unlock</code>.</p>
+
     <div class="footer-links">
       <a href="https://github.com/lifeqsoll/SysSpectogram">GitHub</a>
-      <a href="https://github.com/lifeqsoll/SysSpectogram/blob/main/docs/FRIEND.md">Friend path</a>
-      <a href="https://github.com/lifeqsoll/SysSpectogram/releases/latest">Latest release</a>
+      <a href="https://github.com/lifeqsoll/SysSpectogram/blob/main/docs/FRIEND.md">Installation</a>
+
       <a href="https://github.com/lifeqsoll/SysSpectogram/releases">Releases</a>
     </div>
   </footer>

@@ -4,24 +4,18 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="theme-color" content="#f4f7f4" />
+  <meta name="theme-color" content="#f5f6f4" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self' https://web.telegram.org" />
   <title>SysSpectogram Live</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
   <script src="/chart.umd.min.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div class="bg-grid" aria-hidden="true"></div>
-  <div class="bg-glow" aria-hidden="true"></div>
-
   <header class="topbar">
     <div>
-      <h1 class="brand">SysSpectogram</h1>
+      <h1 class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M2 13v6m5-11v16m5-21v26m5-19v12m5-16v20m5-14v8"/></svg>SysSpectogram</h1>
       <p class="live-badge" id="live-badge" data-i18n="liveBadge">Host guard · live metrics</p>
     </div>
     <div class="topbar-actions">
@@ -34,13 +28,15 @@
     </div>
   </header>
 
-  <main class="stage">
+  <main class="stage live">
+    <p id="action-msg" role="status"></p>
     <div class="stage-head">
       <div>
         <p class="host-line"><span class="dot" id="status-dot"></span> <strong id="host-id">—</strong> · risk <strong id="score-val">—</strong> · thr <span id="thr-val">—</span></p>
+        <details class="diagnostics"><summary data-i18n="diagnostics">Diagnostics</summary>
         <p class="meta-line">model <span id="model-val">—</span> · dry_run <span id="dry-val">—</span> · control <span id="lock-val">—</span> · cnn <span id="cnn-val">—</span> · if <span id="ifo-val">—</span></p>
         <p class="meta-line">kirk <span id="kirk-badge" class="kirk-badge">—</span> · isolated <span id="kirk-iso">—</span></p>
-        <p class="meta-line" id="agent-metrics-status">agent telemetry: —</p>
+        <p class="meta-line" id="agent-metrics-status">agent telemetry: —</p></details>
       </div>
       <p class="pattern" id="pattern-label">—</p>
     </div>
@@ -74,21 +70,39 @@
           <input id="pid-input" type="number" placeholder="pid" min="1" />
           <button type="button" data-act="kill" class="danger">Kill PID</button>
         </div>
-        <p class="action-msg" id="action-msg"></p>
       </section>
     </details>
 
     <div class="charts">
-      <div class="chart-block"><h3 data-i18n="cpu">CPU %</h3><canvas id="chart-cpu" height="120"></canvas></div>
-      <div class="chart-block"><h3 data-i18n="mem">Mem %</h3><canvas id="chart-mem" height="120"></canvas></div>
-      <div class="chart-block"><h3 data-i18n="net">Net packets/s</h3><canvas id="chart-net" height="120"></canvas></div>
-    </div>
-
-    <div class="viz-row">
-      <div class="heatmap-wrap">
-        <h3 data-i18n="heatTitle">Spectrogram window (live)</h3>
-        <canvas id="heatmap" width="640" height="200"></canvas>
+        <div class="chart-block">
+          <h3 data-i18n="cpu">CPU</h3>
+          <strong id="now-cpu">—</strong>
+          <div class="plot"><canvas id="chart-cpu"></canvas></div>
+        </div>
+        <div class="chart-block">
+          <h3 data-i18n="mem">Memory</h3>
+          <strong id="now-mem">—</strong>
+          <div class="plot"><canvas id="chart-mem"></canvas></div>
+        </div>
+        <div class="chart-block">
+          <h3 data-i18n="net">Network</h3>
+          <strong id="now-net">—</strong>
+          <div class="plot"><canvas id="chart-net"></canvas></div>
+        </div>
       </div>
+
+      <div class="viz-row">
+      <div class="heatmap-wrap">
+        <div class="panel-head">
+            <h3 data-i18n="heatTitle">Spectrogram</h3>
+            <span class="scale"><span data-i18n="low">Low</span><i></i><span data-i18n="high">High</span></span>
+          </div>
+          <div class="heat">
+            <div class="axis"><span>CPU</span><span>RAM</span><span>NET</span></div>
+            <canvas id="heatmap" width="1200" height="288" aria-label="CPU, RAM, NET"></canvas>
+          </div>
+          <div class="timeline"><span id="samples"></span><span data-i18n="now">Now</span></div>
+        </div>
       <div class="alerts-wrap">
         <h3 data-i18n="alertTitle">Alert feed</h3>
         <div class="alerts" id="alerts"></div>
@@ -117,6 +131,7 @@
         <input type="text" id="set-unlock" maxlength="10" placeholder="ABCD234567" autocomplete="off" spellcheck="false" />
       </label>
       <p class="hint" data-i18n="unlockHint">SOAR actions need /unlock (TG) or this code when control is LOCKED. Stolen bot token alone is not enough.</p>
+      <p id="settings-msg" role="status"></p>
       <div class="dlg-actions">
         <button type="submit" value="cancel" class="theme-btn" data-i18n="close">Close</button>
         <button type="button" id="set-unlock-btn" class="theme-btn" data-i18n="unlock">Unlock</button>

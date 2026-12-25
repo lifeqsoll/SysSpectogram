@@ -5,10 +5,13 @@
   let charts = { cpu: null, mem: null, net: null };
   let lastAlertSig = "";
   let pendingAction = null;
+  let dryRun = null;
+  let lastMetrics = null;
+  let needsLogin = false;
 
   function applyTgChrome(theme) {
     if (!tg) return;
-    const bg = theme === "dark" ? "#0e1613" : "#f4f7f4";
+    const bg = theme === "dark" ? "#131b1c" : "#f5f6f4";
     try {
       tg.setHeaderColor(bg);
       tg.setBackgroundColor(bg);
@@ -32,15 +35,17 @@
   const I18N = {
     en: {
       liveBadge: "Host guard · live metrics",
+      noAlerts: "Waiting for host or perimeter events.",
+      noProcesses: "Waiting for a process snapshot. Select Refresh to request one.",
       agentTelemetry: "agent telemetry",
       shadowMode: "shadow",
       agentStatus: { disabled: "disabled", awaiting: "waiting", healthy: "healthy", stale: "stale" },
       settings: "Settings",
       actionsTitle: "Actions (SOAR)",
-      cpu: "CPU %",
-      mem: "Mem %",
-      net: "Net packets/s",
-      heatTitle: "Spectrogram window (live)",
+      cpu: "CPU",
+      mem: "Memory",
+      net: "Network",
+      heatTitle: "Spectrogram", diagnostics: "Diagnostics", low: "Low", high: "High", now: "Now",
       alertTitle: "Alert feed",
       procs: "Top processes",
       refresh: "Refresh",
@@ -59,15 +64,17 @@
     },
     ru: {
       liveBadge: "Защита хоста · живые метрики",
+      noAlerts: "Пока нет событий хоста и периметра.",
+      noProcesses: "Список процессов ещё не получен. Нажмите «Обновить».",
       agentTelemetry: "телеметрия агента",
       shadowMode: "shadow",
       agentStatus: { disabled: "выключена", awaiting: "ожидание", healthy: "работает", stale: "устарела" },
       settings: "Настройки",
       actionsTitle: "Действия (SOAR)",
-      cpu: "CPU %",
-      mem: "Mem %",
-      net: "Сеть pkt/s",
-      heatTitle: "Окно спектрограммы (live)",
+      cpu: "CPU",
+      mem: "Память",
+      net: "Сеть",
+      heatTitle: "Спектрограмма", diagnostics: "Диагностика", low: "Мин.", high: "Макс.", now: "Сейчас",
       alertTitle: "Лента алертов",
       procs: "Топ процессов",
       refresh: "Обновить",
@@ -91,13 +98,26 @@
   function applyI18n() {
     const pack = I18N[lang] || I18N.en;
     document.documentElement.lang = lang;
+    updateThemeLabel();
+    if (lastMetrics) {
+      showValues(lastMetrics);
+      drawHeatmap(lastMetrics);
+    }
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const key = el.getAttribute("data-i18n");
       if (pack[key]) el.textContent = pack[key];
     });
+    if (needsLogin) showAuthRequired();
     document.querySelectorAll(".lang-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.lang === lang);
     });
+  }
+
+  function updateThemeLabel() {
+    const dark = document.documentElement.dataset.theme === "dark";
+    const btn = document.getElementById("theme-toggle");
+    btn.textContent = lang === "ru" ? (dark ? "Светлая" : "Тёмная") : (dark ? "Light" : "Dark");
+    btn.setAttribute("aria-label", btn.textContent);
   }
 
   function themeInit() {
@@ -107,12 +127,11 @@
     document.documentElement.setAttribute("data-theme", theme);
     applyTgChrome(theme);
     const btn = document.getElementById("theme-toggle");
-    btn.textContent = theme === "dark" ? "Light" : "Dark";
     btn.addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", next);
       localStorage.setItem("ss_theme", next);
-      btn.textContent = next === "dark" ? "Light" : "Dark";
+      updateThemeLabel();
       applyTgChrome(next);
       refreshChartTheme();
     });
@@ -149,13 +168,14 @@
       },
       options: {
         responsive: true,
+        maintainAspectRatio: false,
         animation: false,
         plugins: { legend: { display: false } },
         scales: {
           x: { display: false },
           y: {
             beginAtZero: true,
-            ticks: { font: { size: 9, family: "IBM Plex Mono" }, color: chartColor("--ink-soft", "#9bb0a4") },
+            ticks: { maxTicksLimit: 4, font: { size: 10, family: "monospace" }, color: chartColor("--ink-soft", "#9bb0a4") },
             grid: { color: chartColor("--chart-grid", "rgba(255,255,255,0.08)") },
           },
         },
@@ -164,6 +184,7 @@
   }
 
   function updateCharts(snap) {
+    showValues(snap);
     const apply = (chart, series) => {
       chart.data.labels = series.map((_, i) => i);
       chart.data.datasets[0].data = series;
@@ -172,46 +193,50 @@
     if (charts.cpu) apply(charts.cpu, snap.cpu || []);
     if (charts.mem) apply(charts.mem, snap.mem || []);
     if (charts.net) {
-      apply(charts.net, snap.net || []);
       const mx = Math.max(50, ...(snap.net || [0]));
       charts.net.options.scales.y.suggestedMax = mx * 1.2;
+      apply(charts.net, snap.net || []);
     }
   }
 
-  function drawHeatmap(snap) {
+  function showValues(data) {
+    for (const key of ["cpu", "mem", "net"]) {
+      const value = data[key]?.at(-1);
+      const unit = key === "net" ? (lang === "ru" ? " пак/с" : " pkt/s") : "%";
+      document.getElementById("now-" + key).textContent = Number.isFinite(value)
+        ? value.toFixed(key === "net" ? 0 : 1) + unit : "—";
+    }
+  }
+
+  function drawHeatmap(data) {
     const canvas = document.getElementById("heatmap");
     const ctx = canvas.getContext("2d");
-    const rows = 12;
-    const cols = Math.max(1, (snap.cpu || []).length || 60);
-    const cw = canvas.width;
-    const ch = canvas.height;
-    const cellW = cw / cols;
-    const cellH = ch / rows;
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--heat-bg").trim() || "#07110e";
-    ctx.fillRect(0, 0, cw, ch);
-    const cpu = snap.cpu || [];
-    const mem = snap.mem || [];
-    const net = snap.net || [];
-    const netMax = Math.max(1, ...net, 1);
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        let v = 0.12 + Math.random() * 0.08;
-        if (r < 4) v = 0.2 + (cpu[c] || 0) / 120;
-        else if (r < 8) v = 0.2 + (mem[c] || 0) / 130;
-        else v = 0.15 + (net[c] || 0) / (netMax * 1.2);
-        v = Math.min(1, Math.max(0, v));
-        ctx.fillStyle = heatColor(v);
-        ctx.fillRect(c * cellW, r * cellH, Math.ceil(cellW) + 0.5, Math.ceil(cellH) + 0.5);
-      }
-    }
+    const series = [data.cpu || [], data.mem || [], data.net || []];
+    const cols = Math.max(...series.map((row) => row.length));
+    document.getElementById("samples").textContent =
+      lang === "ru" ? "Отсчётов: " + cols : cols + " samples";
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!cols) return;
+    const width = canvas.width / cols;
+    const height = canvas.height / 12;
+    const limits = [100, 100, Math.max(100, ...series[2])];
+    // Four intensity bands per metric, oldest sample on the left.
+    series.forEach((row, i) => {
+      row.forEach((value, j) => {
+        if (!Number.isFinite(value)) return;
+        const level = Math.min(1, Math.max(0, value / limits[i]));
+        for (let band = 0; band < 4; band++) {
+          ctx.fillStyle = heatColor(Math.pow(level, 0.6 + band * 0.45));
+          ctx.fillRect((cols - row.length + j) * width, (i * 4 + band) * height,
+            Math.max(1, width - 1.5), height - (band === 3 ? 5 : 1.5));
+        }
+      });
+    });
   }
 
   function heatColor(v) {
     const stops = [
-      [7, 17, 14],
-      [15, 118, 110],
-      [196, 140, 38],
-      [232, 242, 236],
+      [16, 44, 49], [21, 107, 108], [62, 187, 157], [241, 207, 99], [236, 104, 49],
     ];
     const x = v * (stops.length - 1);
     const i = Math.min(stops.length - 2, Math.floor(x));
@@ -222,7 +247,11 @@
   }
 
   function setIp(ip) {
-    if (ip) document.getElementById("ip-input").value = ip;
+    if (!ip) return;
+    document.getElementById("actions-wrap").open = true;
+    const field = document.getElementById("ip-input");
+    field.value = ip;
+    field.focus();
   }
 
   function renderAlerts(alerts) {
@@ -231,7 +260,8 @@
     if (sig === lastAlertSig) return;
     lastAlertSig = sig;
     if (!alerts || !alerts.length) {
-      box.innerHTML = '<div class="alert empty">No alerts yet — waiting for host / perimeter events.</div>';
+      box.innerHTML = '<div class="alert empty" data-i18n="noAlerts"></div>';
+      box.firstElementChild.textContent = I18N[lang].noAlerts;
       return;
     }
     box.innerHTML = "";
@@ -292,7 +322,8 @@
     const box = document.getElementById("procs-box");
     if (!box) return;
     if (!procs || !procs.length) {
-      box.innerHTML = '<div class="alert empty">No process snapshot yet — wait or Refresh.</div>';
+      box.innerHTML = '<div class="alert empty" data-i18n="noProcesses"></div>';
+      box.firstElementChild.textContent = I18N[lang].noProcesses;
       return;
     }
     box.innerHTML = "";
@@ -325,7 +356,7 @@
     const bans = snap.bans || [];
     const allow = snap.allowlist || [];
     const lines = [
-      `control=${snap.control_unlocked === false ? "LOCKED" : "unlocked"} quiet=${snap.quiet} lockdown=${snap.lockdown} dry_run=${snap.dry_run}`,
+      `control=${snap.control_unlocked === false ? "LOCKED" : "unlocked"} quiet=${snap.quiet ?? "—"} lockdown=${snap.lockdown ?? "—"} dry_run=${snap.dry_run ?? "—"}`,
       `allowlist: ${allow.length ? allow.join(", ") : "(empty)"}`,
       "bans:",
     ];
@@ -337,7 +368,12 @@
       });
     box.textContent = lines.join("\n");
     const chk = document.getElementById("set-dry");
-    if (chk && document.activeElement !== chk) chk.checked = !!snap.dry_run;
+    if (typeof snap.dry_run === "boolean") {
+      dryRun = snap.dry_run;
+      if (!document.getElementById("settings-dlg").open || chk.disabled) chk.checked = dryRun;
+      chk.disabled = false;
+      document.getElementById("set-save").disabled = false;
+    }
     renderProcs(snap.processes || []);
   }
 
@@ -400,6 +436,7 @@
       pillProtect.textContent = ld ? "lockdown: on" : "lockdown: off";
       pillProtect.className = "pill " + (ld ? "warn" : "muted");
     }
+    lastMetrics = snap;
     updateCharts(snap);
     drawHeatmap(snap);
     renderAlerts(snap.alerts || []);
@@ -423,6 +460,7 @@
       }
       msg.textContent = String(data.result || "ok");
       if (data.status) renderStatus({ ...data.status });
+      return true;
     } catch (e) {
       msg.textContent = "error: " + e;
     }
@@ -483,18 +521,26 @@
     });
 
     document.getElementById("btn-settings").addEventListener("click", () => {
+      document.getElementById("settings-msg").textContent = "";
+      const chk = document.getElementById("set-dry");
+      chk.checked = dryRun === true;
+      chk.disabled = dryRun === null;
+      document.getElementById("set-save").disabled = chk.disabled;
       document.getElementById("settings-dlg").showModal();
     });
     document.getElementById("set-save").addEventListener("click", async () => {
       const dry = document.getElementById("set-dry").checked;
-      await postAction("set_dry_run", { dry_run: dry });
+      if (!await postAction("set_dry_run", { dry_run: dry })) {
+        document.getElementById("settings-msg").textContent = document.getElementById("action-msg").textContent;
+        return;
+      }
       document.getElementById("settings-dlg").close();
     });
     const unlockBtn = document.getElementById("set-unlock-btn");
     if (unlockBtn) {
       unlockBtn.addEventListener("click", async () => {
         const code = (document.getElementById("set-unlock").value || "").trim();
-        const msg = document.getElementById("action-msg");
+        const msg = document.getElementById("settings-msg");
         try {
           // Prefer dashboard login (session); fall back to control unlock.
           let res = await fetch("/api/login", {
@@ -505,6 +551,8 @@
           });
           let data = await res.json();
           if (data.ok) {
+            needsLogin = false;
+            document.getElementById("action-msg").textContent = "";
             msg.textContent = "dashboard session OK (SOAR still needs unlock if LOCKED)";
             document.getElementById("set-unlock").value = "";
             const note = document.getElementById("auth-note");
@@ -523,6 +571,8 @@
             msg.textContent = "login/unlock failed: " + (data.error || res.status);
             return;
           }
+          needsLogin = false;
+          document.getElementById("action-msg").textContent = "";
           msg.textContent = "control UNLOCKED";
           document.getElementById("set-unlock").value = "";
           if (data.status) renderStatus({ ...data.status, control_unlocked: true });
@@ -533,7 +583,8 @@
           msg.textContent = "login/unlock error: " + e;
         }
       });
-    }    const rp = document.getElementById("btn-refresh-procs");
+    }
+    const rp = document.getElementById("btn-refresh-procs");
     if (rp) {
       rp.addEventListener("click", () => postAction("refresh_processes", {}));
     }
@@ -567,6 +618,7 @@
   }
 
   function showAuthRequired() {
+    needsLogin = true;
     const pack = I18N[lang] || I18N.en;
     const text = pack.authRequired || pack.authNote;
     const note = document.getElementById("auth-note");
@@ -640,9 +692,9 @@
     bindControls();
     await applyUnlockFieldLen();
     if (typeof Chart !== "undefined") {
-      charts.cpu = mkChart("chart-cpu", "#2dd4bf");
-      charts.mem = mkChart("chart-mem", "#f0a060");
-      charts.net = mkChart("chart-net", "#60a5fa");
+      charts.cpu = mkChart("chart-cpu", "#158577");
+      charts.mem = mkChart("chart-mem", "#c17536");
+      charts.net = mkChart("chart-net", "#5381bd");
     }
     if (tg && tg.initData) {
       const ok = await authTelegram();

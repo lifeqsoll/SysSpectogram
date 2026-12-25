@@ -218,7 +218,7 @@
 
 {#if error}<div class="notice error">{error}</div><div style="height: 12px"></div>{/if}
 
-<div class="cards" style="margin-bottom: 16px">
+<div class="summary">
   <div class="panel stat">
     <div class="label">{t('overview.guard')}</div>
     <div class="value">
@@ -249,127 +249,131 @@
   </div>
 </div>
 
-{#if tips.length}
-  <div class="panel stack" style="margin-bottom: 16px">
-    <h2>{t('home.next')}</h2>
-    {#each tips as tip (tip.id)}
+<div class="home-columns">
+  <div class="stack">
+    <div class="panel stack">
       <div class="row">
-        <span class="muted">{tip.text}</span>
-        <span class="spacer"></span>
-        {#if tip.go}
-          <button class="btn" onclick={() => (ui.section = tip.go!)}>{t(`nav.${tip.go}`)}</button>
+        <button class="btn primary" disabled={startBusy} onclick={startEverything}>{t('home.start')}</button>
+        <button class="btn" onclick={() => api.stopGuard().then(load)}>{t('stack.stopGuard')}</button>
+        <button class="btn" disabled={healthBusy} onclick={() => runHealth(false)}>{t('home.health')}</button>
+        <button class="btn" disabled={healthBusy} onclick={() => runHealth(true)}>{t('home.healthPing')}</button>
+      </div>
+      <div class="notice" class:ok={protectActive} style="margin-top: 8px">
+        <div>{protectActive ? t('home.keepAliveActive') : t('home.keepAliveInactive')}</div>
+        <p class="muted" style="margin: 6px 0; font-size: 12px">{t('home.keepAlive')}</p>
+        {#if lingerOk === false || protectHint}
+          <div class="notice warn" style="margin: 8px 0">
+            {protectHint || t('home.lingerNeed')}
+            <div class="row" style="margin-top: 8px">
+              <code class="mono" style="font-size: 12px">loginctl enable-linger $USER</code>
+            </div>
+          </div>
+        {:else if lingerOk === true}
+          <p class="muted" style="margin: 6px 0; font-size: 12px">{t('home.lingerOk')}</p>
+        {/if}
+        <button class="btn" disabled={protectBusy} onclick={toggleProtect}>
+          {protectActive ? t('home.keepAliveOff') : t('home.keepAliveOn')}
+        </button>
+      </div>
+      {#if startResult}
+        <div class="notice" class:ok={startResult.helper.ok && startResult.guard.ok} class:error={!(startResult.helper.ok && startResult.guard.ok)}>
+          helper: {startResult.helper.message}<br />
+          guard: {startResult.guard.message}
+        </div>
+      {/if}
+      {#if health}
+        <div class="stack" style="gap: 6px">
+          {#each health.checks as c (c.id)}
+            <div class="row">
+              <span class="pill" class:ok={c.ok} class:warn={!c.ok}>{c.ok ? 'ok' : c.severity}</span>
+              <span class="muted mono" style="font-size: 12px">{c.id}</span>
+              <span>{c.detail}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <div>
+        <div class="row" style="margin-bottom: 10px">
+          <h2 style="margin: 0">{t('unlock.title')}</h2>
+          <span class="pill" class:ok={unlocked} class:warn={!unlocked}>
+            {unlocked ? 'unlocked' : 'LOCKED'}
+          </span>
+        </div>
+        <p class="muted" style="margin: 0 0 8px">{t('unlock.lead')}</p>
+        <div class="row">
+          {#if unlockState === 'shown'}
+            <code class="mono" style="font-size: 22px; letter-spacing: 0.2em">{unlockCode}</code>
+            <button class="btn" onclick={hideCode}>{t('unlock.hide')}</button>
+            <span class="muted">{t('unlock.hidesIn')} {unlockLeft}s</span>
+          {:else}
+            <button class="btn" onclick={showCode}>{t('unlock.show')}</button>
+          {/if}
+        </div>
+        {#if unlockState === 'shown'}
+          <p class="muted" style="margin-top: 8px">{t('unlock.sendHint')}</p>
+        {:else if unlockState === 'none'}
+          <p class="muted" style="margin-top: 8px">{t('unlock.none')}</p>
         {/if}
       </div>
-    {/each}
-  </div>
-{/if}
-
-<div class="panel stack" style="margin-bottom: 16px">
-  <div class="row">
-    <button class="btn primary" disabled={startBusy} onclick={startEverything}>{t('home.start')}</button>
-    <button class="btn" onclick={() => api.stopGuard().then(load)}>{t('stack.stopGuard')}</button>
-    <button class="btn" disabled={healthBusy} onclick={() => runHealth(false)}>{t('home.health')}</button>
-    <button class="btn" disabled={healthBusy} onclick={() => runHealth(true)}>{t('home.healthPing')}</button>
-    <span class="spacer"></span>
-    <span class="pill" class:ok={unlocked} class:warn={!unlocked}>
-      {unlocked ? 'unlocked' : 'LOCKED'}
-    </span>
-  </div>
-  <div class="notice" class:ok={protectActive} style="margin-top: 8px">
-    <div>{protectActive ? t('home.keepAliveActive') : t('home.keepAliveInactive')}</div>
-    <p class="muted" style="margin: 6px 0; font-size: 12px">{t('home.keepAlive')}</p>
-    {#if lingerOk === false || protectHint}
-      <div class="notice warn" style="margin: 8px 0">
-        {protectHint || t('home.lingerNeed')}
-        <div class="row" style="margin-top: 8px">
-          <code class="mono" style="font-size: 12px">loginctl enable-linger $USER</code>
-        </div>
+    </div>
+    {#if digest}
+      <div class="panel">
+        <h2>{t('home.digest')}</h2>
+        <pre class="digest">{digest.text}</pre>
       </div>
-    {:else if lingerOk === true}
-      <p class="muted" style="margin: 6px 0; font-size: 12px">{t('home.lingerOk')}</p>
     {/if}
-    <button class="btn" disabled={protectBusy} onclick={toggleProtect}>
-      {protectActive ? t('home.keepAliveOff') : t('home.keepAliveOn')}
-    </button>
+
+    {#if checklist}
+      <div class="panel stack">
+        <h2>{t('home.checklist')} ({checklist.ready}/{checklist.total})</h2>
+        {#each checklist.items as it (it.id)}
+          <div class="row">
+            <span class="pill" class:ok={it.ok} class:warn={!it.ok}>{it.ok ? 'ok' : '…'}</span>
+            <div>
+              <div>{it.title[ui.lang] || it.title.en}</div>
+              {#if !it.ok}<div class="muted" style="font-size: 12px">{it.hint[ui.lang] || it.hint.en}</div>{/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
-  {#if startResult}
-    <div class="notice" class:ok={startResult.helper.ok && startResult.guard.ok} class:error={!(startResult.helper.ok && startResult.guard.ok)}>
-      helper: {startResult.helper.message}<br />
-      guard: {startResult.guard.message}
-    </div>
-  {/if}
-  {#if health}
-    <div class="stack" style="gap: 6px">
-      {#each health.checks as c (c.id)}
-        <div class="row">
-          <span class="pill" class:ok={c.ok} class:warn={!c.ok}>{c.ok ? 'ok' : c.severity}</span>
-          <span class="muted mono" style="font-size: 12px">{c.id}</span>
-          <span>{c.detail}</span>
-        </div>
-      {/each}
-    </div>
-  {/if}
-  <div>
-    <h2>{t('unlock.title')}</h2>
-    <p class="muted" style="margin: 0 0 8px">{t('unlock.lead')}</p>
-    <div class="row">
-      {#if unlockState === 'shown'}
-        <code class="mono" style="font-size: 22px; letter-spacing: 0.2em">{unlockCode}</code>
-        <button class="btn" onclick={hideCode}>{t('unlock.hide')}</button>
-        <span class="muted">{t('unlock.hidesIn')} {unlockLeft}s</span>
+  <div class="stack">
+    <div class="panel">
+      <h2>{t('home.recent')}</h2>
+      {#if incidents.length === 0}
+        <p class="muted">{t('overview.noIncidents')}</p>
       {:else}
-        <button class="btn" onclick={showCode}>{t('unlock.show')}</button>
+        {#each incidents as inc (inc.id)}
+          <div class="alert-row">
+            <div class="row">
+              <span class="pill" class:danger={inc.severity === 'high' || inc.severity === 'critical'} class:warn={inc.severity === 'medium'}>{inc.severity}</span>
+              <span class="title">{inc.rules?.[0] || inc.reason || inc.id}</span>
+              <span class="spacer"></span>
+              <span class="muted mono">{fmtTime(inc.last_ts)}</span>
+            </div>
+            <div class="muted">{inc.reason}</div>
+          </div>
+        {/each}
       {/if}
+      <div class="row" style="margin-top: 12px">
+        <button class="btn" onclick={() => (ui.section = 'alerts')}>{t('nav.alerts')}</button>
+        <button class="btn" onclick={() => (ui.section = 'charts')}>{t('nav.charts')}</button>
+      </div>
     </div>
-    {#if unlockState === 'shown'}
-      <p class="muted" style="margin-top: 8px">{t('unlock.sendHint')}</p>
-    {:else if unlockState === 'none'}
-      <p class="muted" style="margin-top: 8px">{t('unlock.none')}</p>
+    {#if tips.length}
+      <div class="panel stack">
+        <h2>{t('home.next')}</h2>
+        {#each tips as tip (tip.id)}
+          <div class="row">
+            <span class="muted">{tip.text}</span>
+            <span class="spacer"></span>
+            {#if tip.go}
+              <button class="btn" onclick={() => (ui.section = tip.go!)}>{t(`nav.${tip.go}`)}</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
     {/if}
-  </div>
-</div>
-
-{#if digest}
-  <div class="panel" style="margin-bottom: 16px">
-    <h2>{t('home.digest')}</h2>
-    <pre class="digest">{digest.text}</pre>
-  </div>
-{/if}
-
-{#if checklist}
-  <div class="panel stack" style="margin-bottom: 16px">
-    <h2>{t('home.checklist')} ({checklist.ready}/{checklist.total})</h2>
-    {#each checklist.items as it (it.id)}
-      <div class="row">
-        <span class="pill" class:ok={it.ok} class:warn={!it.ok}>{it.ok ? 'ok' : '…'}</span>
-        <div>
-          <div>{it.title[ui.lang] || it.title.en}</div>
-          {#if !it.ok}<div class="muted" style="font-size: 12px">{it.hint[ui.lang] || it.hint.en}</div>{/if}
-        </div>
-      </div>
-    {/each}
-  </div>
-{/if}
-
-<div class="panel">
-  <h2>{t('home.recent')}</h2>
-  {#if incidents.length === 0}
-    <p class="muted">{t('overview.noIncidents')}</p>
-  {:else}
-    {#each incidents as inc (inc.id)}
-      <div class="alert-row">
-        <div class="row">
-          <span class="pill" class:danger={inc.severity === 'high' || inc.severity === 'critical'} class:warn={inc.severity === 'medium'}>{inc.severity}</span>
-          <span class="title">{inc.rules?.[0] || inc.reason || inc.id}</span>
-          <span class="spacer"></span>
-          <span class="muted mono">{fmtTime(inc.last_ts)}</span>
-        </div>
-        <div class="muted">{inc.reason}</div>
-      </div>
-    {/each}
-  {/if}
-  <div class="row" style="margin-top: 12px">
-    <button class="btn" onclick={() => (ui.section = 'alerts')}>{t('nav.alerts')}</button>
-    <button class="btn" onclick={() => (ui.section = 'charts')}>{t('nav.charts')}</button>
   </div>
 </div>

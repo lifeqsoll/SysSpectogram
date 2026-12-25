@@ -1,4 +1,5 @@
 <script lang="ts">
+  import brandMark from './assets/brand-mark.svg?raw';
   import { onMount } from 'svelte';
   import { loadGraph } from './lib/fleet';
   import type { ConfirmKind, Edge, Group, Host, Profile } from './lib/types';
@@ -100,9 +101,10 @@
 
 <div class="app">
   <header class="top">
-    <div>
-      <strong>SysSpectogram Fleet Hub</strong>
-      <span class="muted"> · {n} host{n === 1 ? '' : 's'}</span>
+    <div class="brand">
+      <span aria-hidden="true">{@html brandMark}</span>
+      <strong>SysSpectogram</strong> Fleet Hub
+      <span class="muted"> · {lang === 'ru' ? `Хостов: ${n}` : `${n} ${n === 1 ? 'host' : 'hosts'}`}</span>
     </div>
     <div class="lang">
       <button type="button" class:active={lang === 'en'} onclick={() => (lang = 'en')}>EN</button>
@@ -110,9 +112,7 @@
     </div>
   </header>
 
-  <main>
-    <EdgePanel {lang} {requestConfirm} />
-
+  <main class:pairing={mode === 'empty' && !loading}>
     {#if loading}
       <p class="muted">…</p>
     {:else if err && n === 0}
@@ -160,6 +160,7 @@
         onadd={() => (forceWizard = true)}
       />
     {/if}
+    <EdgePanel {lang} {requestConfirm} />
   </main>
 </div>
 
@@ -175,9 +176,7 @@
 <style>
   .app {
     min-height: 100vh;
-    background:
-      radial-gradient(ellipse 55% 40% at 8% -5%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
-      var(--bg);
+    background: var(--bg);
   }
   .top {
     display: flex;
@@ -185,7 +184,7 @@
     align-items: center;
     padding: 0.85rem 1.5rem;
     border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--panel) 88%, transparent);
+    background: var(--panel);
   }
   .lang { display: flex; gap: 0.35rem; }
   .lang button {
@@ -198,12 +197,13 @@
   }
   .lang button.active {
     background: var(--accent);
-    color: #061018;
+    color: var(--accent-ink);
     border-color: transparent;
   }
   main {
     padding: 1.25rem 1.5rem 2rem;
-    max-width: 1100px;
+    max-width: 1220px;
+    margin: auto;
   }
   .ghost {
     padding: 0.4rem 0.65rem;

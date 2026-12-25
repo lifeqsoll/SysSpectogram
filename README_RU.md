@@ -14,8 +14,10 @@
 **Демо:** [lifeqsoll.github.io/SysSpectogram/demo](https://lifeqsoll.github.io/SysSpectogram/demo/)
 
 <p align="center">
-  <img src="docs/assets/v1.1/home.png" alt="Главная" width="720" />
+  <img src="docs/assets/ui/control-en.png" alt="SysSpectogram Control Center" width="900" />
 </p>
+
+**Интерфейсы на тестовых данных** · [Демо](docs/assets/ui/demo-en.png) · [Мобильное демо](docs/assets/ui/demo-mobile-en.png) · [Веб-панель](docs/assets/ui/live-en.png) · [Fleet Center](docs/assets/ui/fleet-en.png)
 
 ---
 

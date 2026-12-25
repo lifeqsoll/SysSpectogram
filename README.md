@@ -14,8 +14,10 @@
 [Quick start](#quick-start-one-vps) · [Install](#install) · [FAQ](docs/FAQ.md) · [Limitations](#limitations-and-safety) · [Comparison](docs/COMPARISON.md) · [CLI](#cli-reference)
 
 <p align="center">
-  <img src="docs/assets/v1.1/home.png" alt="Home — Start protection" width="720" />
+  <img src="docs/assets/ui/control-en.png" alt="SysSpectogram Control Center" width="900" />
 </p>
+
+**Screenshots with sample data** · [Desktop demo](docs/assets/ui/demo-en.png) · [Mobile demo](docs/assets/ui/demo-mobile-en.png) · [Web dashboard](docs/assets/ui/live-en.png) · [Fleet Center](docs/assets/ui/fleet-en.png)
 
 ---
 

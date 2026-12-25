@@ -131,7 +131,6 @@
 </section>
 
 <style>
-  .wizard { max-width: 640px; }
   h1 { font-size: 1.6rem; margin: 0 0 0.35rem; }
   .lede { color: var(--ink-soft); margin: 0 0 1rem; }
   .steps { color: var(--ink-soft); font-size: 0.85rem; padding-left: 1.2rem; }
@@ -144,7 +143,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
-    font-size: 0.75rem;
+    font-size: 0.875rem;
     color: var(--ink-soft);
   }
   input,
